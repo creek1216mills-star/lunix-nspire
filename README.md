@@ -1,0 +1,129 @@
+# Lunix 1.1 "Real Boy"
+
+A tiny Unix-like Linux distro for the TI-Nspire, written in **one Lua file**.
+
+Lunix turns a TI-Nspire CX (or CX II / computer software) into a small
+desktop computer: it boots with a kernel log, asks for a login, starts a
+desktop session, and gives you a root filesystem, a shell, and a window
+manager, all inside a single TI-Nspire Lua document.
+
+```
+lunix.lua        1 file, about 128 KB, ASCII only, Lua 5.1 compatible
+RAM disk         64 MB file system budget
+Saved image      up to ~240 KB in TI variables lnosc, lnos1..lnos40
+UI               318 x 212 window (TI-Nspire page), mouse or touchpad
+```
+
+## Features
+
+### Unix-like system
+- **Login screen** with two accounts: `user / user` and `root / root`.
+  Passwords are stored as hashes in `/etc/shadow`, and `passwd` changes them.
+- **Root filesystem** with Unix permissions (owner, group, other; `rwx` bits):
+  `/bin /dev /etc /home /proc /tmp /usr /var`.
+- **`/proc` and `/dev`** virtual files: `/proc/version`, `/proc/cpuinfo`,
+  `/proc/meminfo`, `/proc/uptime`, `/proc/loadavg`, `/proc/mounts`,
+  `/dev/null`, `/dev/zero`, `/dev/random`.
+- **Processes**: `init`, `udevd`, `syslogd`, `login`, `lde`, and one `sh`
+  per terminal window. See them with `ps`; stop one with `kill`.
+- **Boot and shutdown**: kernel messages, login manager, `reboot`,
+  `poweroff`, `halt`, `shutdown`, `logout`.
+
+### Shell (`lsh`)
+- Pipes `|`, redirection `>` `>>` `<`, command lists `;`, comments `#`.
+- Variables: `$USER`, `$HOME`, `$?`, `export`, `unset`, `env`, `set`.
+- Shell scripts: `sh hello.sh` (a demo script is in `/home/user`).
+- Tab completion for command names and file paths.
+- Command history with the up/down arrows.
+- About 55 commands:
+
+  `cat cd chmod chown clear cp date df dmesg du echo edit env exit export
+  find free grep halt head help history hostname id kill logout ls mkdir
+  mount mv neofetch passwd pkg poweroff ps pwd reboot rm rmdir set sh
+  shutdown sort stat su tail touch tree uname uniq unset uptime wc which
+  who whoami`
+
+- Package manager: `pkg install cowsay`, `pkg install fortune`
+  (run `su root` first).
+- `neofetch` prints the penguin and system info.
+
+### Desktop (LDE 1.1)
+- **Window manager**: overlapping windows, focus, drag the title bar to
+  move, drag the bottom-right corner to resize, minimize / maximize / close
+  buttons, double-click a title bar to maximize.
+- **Panel**: start menu button, task buttons for open windows, uptime tray.
+- **Desktop icons**: click to select, click again to open (or `ENTER`).
+- **Mouse and touchpad**: works on TI-Nspire CX II touchpad and in
+  TI-Nspire computer software. Touch gestures map to mouse events.
+- **Apps**:
+  - **Files** - browse, create, rename, delete files and folders.
+  - **Editor** - text editor with Save button and status line.
+  - **Calculator** - expression evaluator (`sqrt sin cos tan ln log pi ans ...`).
+  - **Terminal** - the `lsh` shell.
+  - **Paint** - draw with the mouse, 50 x 25 grid, 6 colours, save/load.
+  - **Settings** - system info, save disk image, format disk, log out, reboot.
+
+## Install
+
+1. Open TI-Nspire computer software or TI-Nspire Script Editor.
+2. Make a new document, then choose **Insert > Script Editor > New script**.
+3. Paste the whole content of `lunix.lua` into the script and save.
+4. The page runs the script. Send the `.tns` document to the calculator
+   with TI-Nspire software or the USB link.
+
+The script needs TI-Nspire OS 3.x or newer (Lua 5.1 API). It uses only
+`platform`, `timer`, `var`, and the `gc` drawing API. No `io`, `os`, or
+`debug` library is needed.
+
+## Controls
+
+| Input | Desktop | Window |
+| --- | --- | --- |
+| Arrow keys | move icon selection | app keys |
+| ENTER | open selected icon | accept / open |
+| ESC | open start menu | back / close / clear (app key) |
+| Mouse click | select icon (click again opens) | focus window, buttons |
+| Mouse drag | - | move title bar, resize corner |
+
+Login screen: `TAB` moves between the name and password boxes, `ENTER`
+logs in. Shutdown screen: `ENTER` starts again.
+
+## Accounts and permissions
+
+| User | Password | Home | Notes |
+| --- | --- | --- | --- |
+| `user` | `user` | `/home/user` | normal user |
+| `root` | `root` | `/root` | full access |
+
+Files created by `user` are owned by `user`. System folders like `/etc`
+and `/etc/shadow` are read-only for `user`. Use `su root` in a terminal to
+become root (it asks for the root password).
+
+## Limits
+
+- The file system lives in RAM, up to 64 MB.
+- Saved data is stored in TI variables `lnosc` and `lnos1..lnos40`
+  (6000 chars each), so the saved image is at most about 240 KB.
+  The system tells you if the image is too big to save.
+- TI-Lua has no wall clock, so times show uptime.
+- No network and no real hardware drivers (this is a userland on top of
+  the TI-Lua API, not a kernel that replaces TI-Nspire OS).
+
+## Testing
+
+The OS is written in Lua 5.1 style so it runs on TI-Nspire OS 3.x.
+During development it is tested on a PC with a Lua VM and stubbed
+`on`, `platform`, `timer`, `var`, and `gc` objects. Those checks cover
+boot, login, permissions, pipes, `su`, `pkg`, windows, mouse drag,
+taskbar, menu, logout, reboot, poweroff, save and reload.
+
+It has **not** been run on real TI-Nspire hardware by the author. Issues
+with fonts, layout, or API behavior on a real calculator are welcome.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+MIT License. See [LICENSE](LICENSE).

@@ -1,0 +1,6 @@
+# temporary local test harnesses
+_test.lua
+_dbg.lua
+*.tmp
+.DS_Store
+Thumbs.db
