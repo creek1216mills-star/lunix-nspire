@@ -1,5 +1,5 @@
 --[[
-  Lunix 1.3 "Real Boy" - a Unix-like Linux distro in one TI-Nspire Lua file.
+  Lunix 1.4 "Real Boy" - a Unix-like Linux distro in one TI-Nspire Lua file.
 
   Run: paste into TI-Nspire Script Editor (or computer software), save the
   document (.tns), then send it to the calculator.
@@ -7,15 +7,20 @@
   Login accounts:  user / user    root / root
   The desktop has overlapping windows, a taskbar, a start menu, a login
   screen, a root filesystem with permissions, and a shell with pipes,
-  redirection, scripts, tab completion, and about 57 commands.
+  redirection, scripts, tab completion, and about 80 commands.
   Apps: Files, Editor, Calculator, Terminal, Paint, Monitor, Logs, Settings.
+  Tools and formats follow real Unix/Linux projects: Linux /proc files and
+  dmesg style, sysvinit /etc/inittab, GNU coreutils and util-linux commands
+  (seq tr cut tac nl printf hexdump rev md5sum sha256sum cksum base64 expr),
+  RFC 6234 SHA-256, RFC 1321 MD5, RFC 4648 base64, POSIX cksum, and
+  Windows cmd.exe style aliases (ver cls dir type copy del md rd).
   Maximize (or double-click the title bar) makes a window fullscreen.
   The panel has a shutdown button (power icon, right end).
   User accounts: 'adduser NAME' and 'deluser NAME' (root), 'passwd', 'su'.
   Settings and 'setres' change the resolution (auto, or custom WxH from
   250x185 to 476x316) and scale it to fit the real window.
   Disk image saves to TI variables lnosc, lnos1..lnos40 (max ~240 KB).
-  RAM file system budget: 64 MB.  Version 1.3 "Real Boy".
+  RAM file system budget: 64 MB.  Version 1.4 "Real Boy".
 ]]
 
 local RAM_LIMIT  = 64 * 1024 * 1024
@@ -276,7 +281,7 @@ end
 --//////// Kernel state ////////
 
 local K = {
-  version = "1.3.0-lunix",
+  version = "1.4.0-lunix",
   hostname = "nspire",
   session = { user = "root", uid = 0, home = "/root" },
   procs = {},
@@ -694,17 +699,63 @@ procContent = function(path)
       "Features\t: lua ramdisk gui lcd",
       "",
     }, "\n")
+  elseif path == "/proc/stat" then
+    local u = floor(uptimeMs() / 1000)
+    local idle = u * 98 + 12345
+    local user = u * 5 + 132
+    local system = u * 2 + 45
+    local n = K.nextPid and (K.nextPid - 1) or 4
+    local res = {
+      "cpu  " .. user .. " 0 " .. system .. " " .. idle .. " 0 0 0 0 0 0",
+      "cpu0 " .. user .. " 0 " .. system .. " " .. idle .. " 0 0 0 0 0 0",
+      "intr 0",
+      "ctxt " .. (u * 37 + 512),
+      "btime 1767225600",
+      "processes " .. n,
+      "procs_running 1",
+      "procs_blocked 0",
+      "softirq 0 0 0 0 0 0 0 0 0 0 0",
+    }
+    return table.concat(res, "\n") .. "\n"
+  elseif path == "/proc/cmdline" then
+    return "root=/dev/ram0 rw quiet\n"
   elseif path == "/proc/meminfo" then
+    -- Linux fs/proc/meminfo.c field names and order; the values come from
+    -- the Lua memory counter and the 64 MB RAM disk.
     local kb = floor(luaMemKB())
     local total = 65536
     local freek = total - kb
     if freek < 0 then freek = 0 end
+    local function f(label, v) return string.format("%-16s%8d kB", label, floor(v)) end
     return table.concat({
-      "MemTotal:       " .. total .. " kB",
-      "MemFree:        " .. floor(freek) .. " kB",
-      "MemUsed:        " .. kb .. " kB",
-      "RamDiskTotal:   65536 kB",
-      "RamDiskUsed:    " .. floor(FS.used / 1024) .. " kB",
+      f("MemTotal:", total),
+      f("MemFree:", freek),
+      f("MemAvailable:", freek),
+      f("Buffers:", 0),
+      f("Cached:", FS.used / 1024),
+      f("SwapCached:", 0),
+      f("Active:", kb * 0.6),
+      f("Inactive:", kb * 0.4),
+      f("SwapTotal:", 0),
+      f("SwapFree:", 0),
+      f("Dirty:", 0),
+      f("Writeback:", 0),
+      f("AnonPages:", kb * 0.7),
+      f("Mapped:", kb * 0.2),
+      f("Shmem:", 0),
+      f("Slab:", kb * 0.1),
+      f("SReclaimable:", kb * 0.05),
+      f("SUnreclaim:", kb * 0.05),
+      f("KernelStack:", 8),
+      f("PageTables:", 4),
+      f("CommitLimit:", total / 2),
+      f("Committed_AS:", kb),
+      "VmallocTotal:   1048576 kB",
+      "VmallocUsed:        0 kB",
+      "VmallocChunk:       0 kB",
+      f("MemUsed:", kb),
+      f("RamDiskTotal:", 65536),
+      f("RamDiskUsed:", FS.used / 1024),
       "",
     }, "\n")
   elseif path == "/proc/loadavg" then
@@ -1423,6 +1474,808 @@ end
 
 defcmd("head", "first lines of a file", "head [-n N] [file]", function(a, s, c) return headTail(true, a, s, c) end)
 defcmd("tail", "last lines of a file", "tail [-n N] [file]", function(a, s, c) return headTail(false, a, s, c) end)
+--//////// Real Unix tools and algorithms ////////
+-- The code below follows real open-source projects and standards.
+-- It is a Lua re-implementation (TI-Lua has no C compiler and no io/os
+-- library), not copied C code:
+--   * SHA-256: FIPS 180-4 / RFC 6234 (algorithm as in Brad Conte's
+--     public-domain crypto-algorithms sha256.c)
+--   * MD5: RFC 1321 (algorithm and table from the RFC)
+--   * CRC-32 cksum: POSIX cksum, algorithm from FreeBSD usr.bin/cksum
+--   * base64: RFC 4648
+--   * seq, tr, cut, tac, nl, printf, md5sum, sha256sum: GNU coreutils
+--   * rev, hexdump -C: util-linux
+--   * expr, true, false: POSIX / GNU coreutils
+--   * ver, cls, dir, type, copy, del, md, rd: Windows cmd.exe style
+
+-- All values below are floats: exact whole numbers up to 2^53. This keeps
+-- 32-bit unsigned math the same on Lua 5.1 (TI-Nspire, all numbers are
+-- doubles) and on Lua 5.3 computers (which also have 32-bit integers).
+local B32 = 4294967296.0
+local B31 = 2147483648.0
+
+-- hex digits to an unsigned 32-bit float (for constants like "d807aa98")
+local function U(h)
+  local v = 0.0
+  for i = 1, #h do v = v * 16.0 + tonumber(string.sub(h, i, i), 16) end
+  return v
+end
+
+-- 32-bit bit operations with plain Lua numbers (Lua 5.1 has no bit library)
+local function bxor32(a, b)
+  a, b = a + 0.0, b + 0.0
+  local r, bit = 0.0, 1.0
+  for _ = 1, 32 do
+    local x, y = a % 2, b % 2
+    if x ~= y then r = r + bit end
+    a = (a - x) / 2
+    b = (b - y) / 2
+    bit = bit * 2.0
+  end
+  return r
+end
+
+local function band32(a, b)
+  a, b = a + 0.0, b + 0.0
+  local r, bit = 0.0, 1.0
+  for _ = 1, 32 do
+    local x, y = a % 2, b % 2
+    if x == 1 and y == 1 then r = r + bit end
+    a = (a - x) / 2
+    b = (b - y) / 2
+    bit = bit * 2.0
+  end
+  return r
+end
+
+local function bor32(a, b)
+  a, b = a + 0.0, b + 0.0
+  local r, bit = 0.0, 1.0
+  for _ = 1, 32 do
+    local x, y = a % 2, b % 2
+    if x == 1 or y == 1 then r = r + bit end
+    a = (a - x) / 2
+    b = (b - y) / 2
+    bit = bit * 2.0
+  end
+  return r
+end
+
+local function bnot32(a) return 4294967295.0 - (a + 0.0) end
+local function shl32(x, n) return ((x + 0.0) * (2.0 ^ n)) % B32 end
+local function shr32(x, n) return floor((x + 0.0) / (2.0 ^ n)) + 0.0 end
+local function ror32(x, n)
+  x = x + 0.0
+  local p = 2.0 ^ n
+  return floor(x / p) + (x % p) * (B32 / p)
+end
+local function rol32(x, n)
+  x = x + 0.0
+  return ((x * (2.0 ^ n)) % B32) + floor(x / (2.0 ^ (32 - n)))
+end
+
+local function hex32(x)
+  x = (x + 0.0) % B32
+  return string.format("%04x%04x", floor(x / 65536.0) % 65536, floor(x % 65536.0))
+end
+
+local function uhex(x)
+  local s = string.gsub(hex32(x), "^0+", "")
+  if s == "" then s = "0" end
+  return s
+end
+
+local function uoct(x)
+  x = (x + 0.0) % B32
+  if x == 0 then return "0" end
+  local d = {}
+  while x > 0 do
+    local digit = floor(x % 8.0)
+    d[#d + 1] = string.char(48 + digit)
+    x = (x - digit) / 8.0
+  end
+  return string.reverse(table.concat(d))
+end
+
+-- SHA-256 (FIPS 180-4, RFC 6234)
+local SHA_K = {
+  U("428a2f98"), U("71374491"), U("b5c0fbcf"), U("e9b5dba5"), U("3956c25b"), U("59f111f1"), U("923f82a4"), U("ab1c5ed5"),
+  U("d807aa98"), U("12835b01"), U("243185be"), U("550c7dc3"), U("72be5d74"), U("80deb1fe"), U("9bdc06a7"), U("c19bf174"),
+  U("e49b69c1"), U("efbe4786"), U("0fc19dc6"), U("240ca1cc"), U("2de92c6f"), U("4a7484aa"), U("5cb0a9dc"), U("76f988da"),
+  U("983e5152"), U("a831c66d"), U("b00327c8"), U("bf597fc7"), U("c6e00bf3"), U("d5a79147"), U("06ca6351"), U("14292967"),
+  U("27b70a85"), U("2e1b2138"), U("4d2c6dfc"), U("53380d13"), U("650a7354"), U("766a0abb"), U("81c2c92e"), U("92722c85"),
+  U("a2bfe8a1"), U("a81a664b"), U("c24b8b70"), U("c76c51a3"), U("d192e819"), U("d6990624"), U("f40e3585"), U("106aa070"),
+  U("19a4c116"), U("1e376c08"), U("2748774c"), U("34b0bcb5"), U("391c0cb3"), U("4ed8aa4a"), U("5b9cca4f"), U("682e6ff3"),
+  U("748f82ee"), U("78a5636f"), U("84c87814"), U("8cc70208"), U("90befffa"), U("a4506ceb"), U("bef9a3f7"), U("c67178f2"),
+}
+local SHA_H = { U("6a09e667"), U("bb67ae85"), U("3c6ef372"), U("a54ff53a"), U("510e527f"), U("9b05688c"), U("1f83d9ab"), U("5be0cd19") }
+
+local function sha256hex(msg)
+  local ml = #msg
+  local bits = ml * 8
+  local function be32(v)
+    return string.char(floor(v / 16777216.0) % 256, floor(v / 65536.0) % 256, floor(v / 256.0) % 256, floor(v) % 256)
+  end
+  local data = msg .. "\128" .. string.rep("\0", (55 - ml) % 64) .. be32(floor(bits / B32)) .. be32(bits % B32)
+  local H = { SHA_H[1], SHA_H[2], SHA_H[3], SHA_H[4], SHA_H[5], SHA_H[6], SHA_H[7], SHA_H[8] }
+  for off = 1, #data, 64 do
+    local w = {}
+    for i = 1, 16 do
+      local j = off + (i - 1) * 4
+      local b1, b2, b3, b4 = string.byte(data, j, j + 3)
+      w[i] = (((b1 * 256.0 + b2) * 256.0 + b3) * 256.0 + b4) % B32
+    end
+    for i = 17, 64 do
+      local x, y = w[i - 15], w[i - 2]
+      local s0 = bxor32(bxor32(ror32(x, 7), ror32(x, 18)), shr32(x, 3))
+      local s1 = bxor32(bxor32(ror32(y, 17), ror32(y, 19)), shr32(y, 10))
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) % B32
+    end
+    local a, b, c, d, e, f, g, h = H[1], H[2], H[3], H[4], H[5], H[6], H[7], H[8]
+    for i = 1, 64 do
+      local S1 = bxor32(bxor32(ror32(e, 6), ror32(e, 11)), ror32(e, 25))
+      local ch = bxor32(band32(e, f), band32(bnot32(e), g))
+      local t1 = (h + S1 + ch + SHA_K[i] + w[i]) % B32
+      local S0 = bxor32(bxor32(ror32(a, 2), ror32(a, 13)), ror32(a, 22))
+      local maj = bxor32(bxor32(band32(a, b), band32(a, c)), band32(b, c))
+      local t2 = (S0 + maj) % B32
+      h, g, f, e, d, c, b, a = g, f, e, (d + t1) % B32, c, b, a, (t1 + t2) % B32
+    end
+    H[1] = (H[1] + a) % B32
+    H[2] = (H[2] + b) % B32
+    H[3] = (H[3] + c) % B32
+    H[4] = (H[4] + d) % B32
+    H[5] = (H[5] + e) % B32
+    H[6] = (H[6] + f) % B32
+    H[7] = (H[7] + g) % B32
+    H[8] = (H[8] + h) % B32
+  end
+  local out = {}
+  for i = 1, 8 do out[i] = hex32(H[i]) end
+  return table.concat(out)
+end
+
+-- MD5 (RFC 1321)
+local MD5_S = { 7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21 }
+
+local function md5hex(msg)
+  local ml = #msg
+  local bits = ml * 8
+  local function le32(v)
+    return string.char(floor(v) % 256, floor(v / 256.0) % 256, floor(v / 65536.0) % 256, floor(v / 16777216.0) % 256)
+  end
+  local data = msg .. "\128" .. string.rep("\0", (55 - ml) % 64) .. le32(bits % B32) .. le32(floor(bits / B32))
+  local h0, h1, h2, h3 = U("67452301"), U("efcdab89"), U("98badcfe"), U("10325476")
+  for off = 1, #data, 64 do
+    local M = {}
+    for i = 1, 16 do
+      local j = off + (i - 1) * 4
+      local b1, b2, b3, b4 = string.byte(data, j, j + 3)
+      M[i] = b1 + b2 * 256.0 + b3 * 65536.0 + b4 * 16777216.0
+    end
+    local A, B, C, D = h0, h1, h2, h3
+    for t = 0, 63 do
+      local F, g
+      if t < 16 then
+        F = bor32(band32(B, C), band32(bnot32(B), D))
+        g = t
+      elseif t < 32 then
+        F = bor32(band32(D, B), band32(bnot32(D), C))
+        g = (5 * t + 1) % 16
+      elseif t < 48 then
+        F = bxor32(bxor32(B, C), D)
+        g = (3 * t + 5) % 16
+      else
+        F = bxor32(C, bor32(B, bnot32(D)))
+        g = (7 * t) % 16
+      end
+      local K = floor(abs(math.sin(t + 1)) * B32)
+      F = (F + A + K + M[g + 1]) % B32
+      A = D
+      D = C
+      C = B
+      B = (B + rol32(F, MD5_S[floor(t / 16) * 4 + (t % 4) + 1])) % B32
+    end
+    h0 = (h0 + A) % B32
+    h1 = (h1 + B) % B32
+    h2 = (h2 + C) % B32
+    h3 = (h3 + D) % B32
+  end
+  local function lehex(v)
+    return string.format("%02x%02x%02x%02x", floor(v) % 256, floor(v / 256.0) % 256, floor(v / 65536.0) % 256, floor(v / 16777216.0) % 256)
+  end
+  return lehex(h0) .. lehex(h1) .. lehex(h2) .. lehex(h3)
+end
+
+-- POSIX cksum CRC-32 (table and algorithm from FreeBSD usr.bin/cksum)
+local CRC_TAB
+local function crcTable()
+  if CRC_TAB then return CRC_TAB end
+  CRC_TAB = {}
+  local poly = 0x04c11db7
+  for n = 0, 255 do
+    local c = n * 16777216.0
+    for _ = 1, 8 do
+      if c >= B31 then
+        c = (c * 2.0) % B32
+        c = bxor32(c, poly)
+      else
+        c = (c * 2.0) % B32
+      end
+    end
+    CRC_TAB[n] = c
+  end
+  return CRC_TAB
+end
+
+local function cksumOf(data)
+  local tab = crcTable()
+  local crc = 0
+  for i = 1, #data do
+    local b = string.byte(data, i)
+    crc = bxor32(shl32(crc, 8), tab[bxor32(shr32(crc, 24), b)])
+  end
+  local n = #data
+  while n > 0 do
+    crc = bxor32(shl32(crc, 8), tab[bxor32(shr32(crc, 24), n % 256)])
+    n = floor(n / 256)
+  end
+  return bnot32(crc), #data
+end
+
+-- base64 (RFC 4648)
+local B64C = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+local function base64enc(s)
+  local out = {}
+  for i = 1, #s, 3 do
+    local b1, b2, b3 = string.byte(s, i, i + 2)
+    local n = b1 * 65536 + (b2 or 0) * 256 + (b3 or 0)
+    local c1 = floor(n / 262144) % 64
+    local c2 = floor(n / 4096) % 64
+    local c3 = floor(n / 64) % 64
+    local c4 = n % 64
+    out[#out + 1] = string.sub(B64C, c1 + 1, c1 + 1) .. string.sub(B64C, c2 + 1, c2 + 1)
+      .. (b2 and string.sub(B64C, c3 + 1, c3 + 1) or "=")
+      .. (b3 and string.sub(B64C, c4 + 1, c4 + 1) or "=")
+  end
+  return table.concat(out)
+end
+
+local B64D
+local function base64dec(s)
+  if not B64D then
+    B64D = {}
+    for i = 1, 64 do B64D[string.byte(B64C, i)] = i - 1 end
+  end
+  local vals, pad = {}, 0
+  for i = 1, #s do
+    local ch = string.sub(s, i, i)
+    if ch == "=" then pad = pad + 1
+    elseif string.find(" \t\r\n", ch, 1, true) then
+      -- skip white space (RFC 4648 / GNU base64)
+    else
+      local v = B64D[string.byte(ch)]
+      if pad > 0 or not v then return nil end
+      vals[#vals + 1] = v
+    end
+  end
+  if #vals % 4 == 1 then return nil end
+  local out = {}
+  local i = 1
+  while i <= #vals do
+    local a, b = vals[i], vals[i + 1] or 0
+    local c, d = vals[i + 2], vals[i + 3]
+    out[#out + 1] = string.char(a * 4 + floor(b / 16))
+    if c then out[#out + 1] = string.char((b % 16) * 16 + floor(c / 4)) end
+    if d then out[#out + 1] = string.char((c % 4) * 64 + d) end
+    i = i + 4
+  end
+  return table.concat(out)
+end
+
+-- helpers shared by the new commands
+local function readTextArg(file, stdin, ctx)
+  if not file or file == "-" then return stdin or "", "-" end
+  local d, err = fs.read(resolve(ctx.cwd, file))
+  if d == nil then return nil, file, err end
+  return d, file
+end
+
+local function withArgs(prefix, args)
+  local a = {}
+  for i = 1, #prefix do a[#a + 1] = prefix[i] end
+  for i = 1, #args do a[#a + 1] = args[i] end
+  return a
+end
+
+defcmd("md5sum", "print MD5 checksums", "md5sum [file...]", function(args, stdin, ctx)
+  local files = {}
+  for i = 1, #args do
+    if string.sub(args[i], 1, 1) ~= "-" or args[i] == "-" then files[#files + 1] = args[i] end
+  end
+  if #files == 0 then files[1] = "-" end
+  local res = {}
+  for i = 1, #files do
+    local d, name, err = readTextArg(files[i], stdin, ctx)
+    if d == nil then res[#res + 1] = "md5sum: " .. name .. ": " .. fsErr(err)
+    else res[#res + 1] = md5hex(d) .. "  " .. name end
+  end
+  return outOrEmpty(res)
+end)
+
+defcmd("sha256sum", "print SHA-256 checksums", "sha256sum [file...]", function(args, stdin, ctx)
+  local files = {}
+  for i = 1, #args do
+    if string.sub(args[i], 1, 1) ~= "-" or args[i] == "-" then files[#files + 1] = args[i] end
+  end
+  if #files == 0 then files[1] = "-" end
+  local res = {}
+  for i = 1, #files do
+    local d, name, err = readTextArg(files[i], stdin, ctx)
+    if d == nil then res[#res + 1] = "sha256sum: " .. name .. ": " .. fsErr(err)
+    else res[#res + 1] = sha256hex(d) .. "  " .. name end
+  end
+  return outOrEmpty(res)
+end)
+
+defcmd("cksum", "print POSIX CRC checksum and byte count", "cksum [file...]", function(args, stdin, ctx)
+  local files = {}
+  for i = 1, #args do
+    if string.sub(args[i], 1, 1) ~= "-" or args[i] == "-" then files[#files + 1] = args[i] end
+  end
+  if #files == 0 then files[1] = "-" end
+  local res = {}
+  for i = 1, #files do
+    local d, name, err = readTextArg(files[i], stdin, ctx)
+    if d == nil then res[#res + 1] = "cksum: " .. name .. ": " .. fsErr(err)
+    else
+      local crc, len = cksumOf(d)
+      res[#res + 1] = fmtNum(crc) .. " " .. len .. " " .. name
+    end
+  end
+  return outOrEmpty(res)
+end)
+
+defcmd("base64", "base64 encode or decode data", "base64 [-d] [file]", function(args, stdin, ctx)
+  local dec, file = false, nil
+  for i = 1, #args do
+    if args[i] == "-d" or args[i] == "--decode" then dec = true else file = args[i] end
+  end
+  local d, name, err = readTextArg(file, stdin, ctx)
+  if d == nil then return "base64: " .. name .. ": " .. fsErr(err) .. "\n" end
+  if dec then
+    local r = base64dec(d)
+    if not r then return "base64: invalid input\n" end
+    return r
+  end
+  local e = base64enc(d)
+  local lines = {}
+  for i = 1, #e, 76 do lines[#lines + 1] = string.sub(e, i, i + 75) end
+  return outOrEmpty(lines)
+end)
+
+defcmd("seq", "print a sequence of numbers", "seq [first [step]] last", function(args, stdin, ctx)
+  local a, st, last
+  if #args == 1 then a, st, last = 1, 1, tonumber(args[1])
+  elseif #args == 2 then a, st, last = tonumber(args[1]), 1, tonumber(args[2])
+  elseif #args >= 3 then a, st, last = tonumber(args[1]), tonumber(args[2]), tonumber(args[3]) end
+  if not a or not st or not last then return "seq: invalid argument\n" end
+  if st == 0 then return "seq: invalid Zero increment value: '0'\n" end
+  local res = {}
+  local x = a
+  while (st > 0 and x <= last) or (st < 0 and x >= last) do
+    res[#res + 1] = fmtNum(x)
+    x = x + st
+    if #res >= 1000 then break end
+  end
+  return outOrEmpty(res)
+end)
+
+local function trSet(s)
+  local out, i = {}, 1
+  local esc = { n = "\n", t = "\t", r = "\r", ["\\"] = "\\" }
+  while i <= #s do
+    local ch = string.sub(s, i, i)
+    if ch == "\\" and i < #s then
+      local nc = string.sub(s, i + 1, i + 1)
+      out[#out + 1] = esc[nc] or nc
+      i = i + 2
+    elseif string.sub(s, i + 1, i + 1) == "-" and i + 2 <= #s then
+      local a = string.byte(ch)
+      local b = string.byte(string.sub(s, i + 2, i + 2))
+      for c = a, b do out[#out + 1] = string.char(c) end
+      i = i + 3
+    else
+      out[#out + 1] = ch
+      i = i + 1
+    end
+  end
+  return out
+end
+
+defcmd("tr", "translate or delete characters", "tr [-d] [-s] SET1 [SET2]", function(args, stdin, ctx)
+  local del, sq = false, false
+  local sets = {}
+  for i = 1, #args do
+    local a = args[i]
+    if a == "-d" then del = true
+    elseif a == "-s" then sq = true
+    elseif string.sub(a, 1, 1) == "-" and #a > 1 and #sets == 0 then
+      for j = 2, #a do
+        local c = string.sub(a, j, j)
+        if c == "d" then del = true elseif c == "s" then sq = true end
+      end
+    else sets[#sets + 1] = a end
+  end
+  if not sets[1] or (not del and not sq and not sets[2]) then return "tr: missing operand\n" end
+  local s1 = trSet(sets[1])
+  local s2 = sets[2] and trSet(sets[2])
+  local map, inset = {}, {}
+  for i = 1, #s1 do inset[s1[i]] = true end
+  if not del and s2 then
+    for i = 1, #s1 do map[s1[i]] = s2[i] or s2[#s2] end
+  end
+  local data = stdin or ""
+  local res, prev = {}, nil
+  for i = 1, #data do
+    local ch = string.sub(data, i, i)
+    local keep = true
+    if inset[ch] then
+      if del then keep = false
+      elseif map[ch] then ch = map[ch] end
+    end
+    if keep then
+      if sq and ch == prev then keep = false end
+      if keep then res[#res + 1] = ch; prev = ch end
+    end
+  end
+  return table.concat(res)
+end)
+
+local function cutList(s)
+  local sel = {}
+  for part in string.gmatch(s, "[^,]+") do
+    local a, b = string.match(part, "^(%d+)%-(%d+)$")
+    if a then
+      for k = tonumber(a), tonumber(b) do sel[k] = true end
+    else
+      local k = tonumber(part)
+      if k then sel[k] = true end
+    end
+  end
+  return sel
+end
+
+defcmd("cut", "print selected parts of lines", "cut -c LIST | -f LIST [-d D] [-s] [file]", function(args, stdin, ctx)
+  local mode, list, delim, sup, file = nil, nil, "\t", false, nil
+  local i = 1
+  while i <= #args do
+    local a = args[i]
+    if a == "-c" or a == "-b" then mode = "c"; i = i + 1; list = args[i]
+    elseif a == "-f" then mode = "f"; i = i + 1; list = args[i]
+    elseif a == "-d" then i = i + 1; delim = args[i] or "\t"
+    elseif a == "-s" then sup = true
+    elseif string.sub(a, 1, 2) == "-f" and #a > 2 then mode = "f"; list = string.sub(a, 3)
+    elseif string.sub(a, 1, 2) == "-c" and #a > 2 then mode = "c"; list = string.sub(a, 3)
+    elseif string.sub(a, 1, 2) == "-d" and #a > 2 then delim = string.sub(a, 3)
+    else file = a end
+    i = i + 1
+  end
+  if not mode or not list then return "cut: you must specify a list of bytes, characters, or fields\n" end
+  local d, name, err = readTextArg(file, stdin, ctx)
+  if d == nil then return "cut: " .. name .. ": " .. fsErr(err) .. "\n" end
+  local sel = cutList(list)
+  local lines = splitLines(d)
+  local res = {}
+  for li = 1, #lines do
+    local ln = lines[li]
+    if mode == "c" then
+      local out = {}
+      for k = 1, #ln do
+        if sel[k] then out[#out + 1] = string.sub(ln, k, k) end
+      end
+      res[#res + 1] = table.concat(out)
+    else
+      local fields, start = {}, 1
+      while true do
+        local p = string.find(ln, delim, start, true)
+        if not p then fields[#fields + 1] = string.sub(ln, start) break end
+        fields[#fields + 1] = string.sub(ln, start, p - 1)
+        start = p + #delim
+      end
+      if #fields == 1 and not string.find(ln, delim, 1, true) then
+        if not sup then res[#res + 1] = ln end
+      else
+        local out = {}
+        for k = 1, #fields do
+          if sel[k] then out[#out + 1] = fields[k] end
+        end
+        res[#res + 1] = table.concat(out, delim)
+      end
+    end
+  end
+  return outOrEmpty(res)
+end)
+
+defcmd("rev", "reverse each line by character", "rev [file]", function(args, stdin, ctx)
+  local d, name, err = readTextArg(args[1], stdin, ctx)
+  if d == nil then return "rev: " .. name .. ": " .. fsErr(err) .. "\n" end
+  local lines = splitLines(d)
+  local res = {}
+  for i = 1, #lines do res[i] = string.reverse(lines[i]) end
+  return outOrEmpty(res)
+end)
+
+defcmd("tac", "print lines in reverse order", "tac [file]", function(args, stdin, ctx)
+  local d, name, err = readTextArg(args[1], stdin, ctx)
+  if d == nil then return "tac: " .. name .. ": " .. fsErr(err) .. "\n" end
+  local lines = splitLines(d)
+  local res = {}
+  for i = #lines, 1, -1 do res[#res + 1] = lines[i] end
+  return outOrEmpty(res)
+end)
+
+defcmd("nl", "number non-empty lines", "nl [file]", function(args, stdin, ctx)
+  local d, name, err = readTextArg(args[1], stdin, ctx)
+  if d == nil then return "nl: " .. name .. ": " .. fsErr(err) .. "\n" end
+  local lines = splitLines(d)
+  local res, n = {}, 0
+  for i = 1, #lines do
+    if lines[i] ~= "" then
+      n = n + 1
+      res[#res + 1] = string.format("%6d\t%s", n, lines[i])
+    else
+      res[#res + 1] = ""
+    end
+  end
+  return outOrEmpty(res)
+end)
+
+defcmd("expr", "evaluate an integer expression", "expr ARG1 op ARG2 ...", function(args, stdin, ctx)
+  local pos, err = 0, nil
+  local function peek() return args[pos + 1] end
+  local function take() pos = pos + 1 return args[pos] end
+  local parseCmp, parseAdd, parseMul, parseAtom
+  parseAtom = function()
+    local t = take()
+    if t == "(" then
+      local v = parseCmp()
+      if take() ~= ")" then err = "syntax error" end
+      return v
+    elseif t == "length" then
+      local s = take()
+      if s == nil then err = "syntax error" return 0 end
+      return #s
+    elseif t == "substr" then
+      local s = tostring(take())
+      local p = tonumber(take())
+      local l = tonumber(take())
+      if not p or not l then err = "syntax error" return 0 end
+      if p < 1 then p = 1 end
+      return string.sub(s, p, p + l - 1)
+    elseif t and string.match(t, "^%-?%d+$") then
+      return tonumber(t)
+    end
+    err = "syntax error"
+    return 0
+  end
+  local function divq(v, r)
+    if r == 0 then err = "division by zero" return 0 end
+    local q = v / r
+    if q < 0 then q = ceil(q) else q = floor(q) end
+    return q
+  end
+  parseMul = function()
+    local v = parseAtom()
+    while not err and (peek() == "*" or peek() == "/" or peek() == "%") do
+      local op = take()
+      local r = parseAtom()
+      if op == "*" then v = v * r
+      elseif op == "/" then v = divq(v, r)
+      else
+        local q = divq(v, r)
+        v = v - q * r
+      end
+    end
+    return v
+  end
+  parseAdd = function()
+    local v = parseMul()
+    while not err and (peek() == "+" or peek() == "-") do
+      local op = take()
+      local r = parseMul()
+      if op == "+" then v = v + r else v = v - r end
+    end
+    return v
+  end
+  parseCmp = function()
+    local v = parseAdd()
+    while not err do
+      local op = peek()
+      if op ~= "=" and op ~= "==" and op ~= "!=" and op ~= "<" and op ~= "<=" and op ~= ">" and op ~= ">=" then break end
+      take()
+      local r = parseAdd()
+      local b
+      if op == "=" or op == "==" then b = (v == r)
+      elseif op == "!=" then b = (v ~= r)
+      elseif op == "<" then b = (v < r)
+      elseif op == "<=" then b = (v <= r)
+      elseif op == ">" then b = (v > r)
+      else b = (v >= r) end
+      v = b and 1 or 0
+    end
+    return v
+  end
+  local v = parseCmp()
+  if not err and pos < #args then err = "syntax error" end
+  if err then
+    ctx.status = "2"
+    return "expr: " .. err .. "\n"
+  end
+  if v == 0 then ctx.status = "1" end
+  return fmtNum(v) .. "\n"
+end)
+
+defcmd("printf", "format and print data", "printf FORMAT [ARG...]", function(args, stdin, ctx)
+  local fmt = args[1]
+  if not fmt then return "printf: usage: printf FORMAT [ARG...]\n" end
+  local ai = 2
+  local out = {}
+  local function run()
+    local i, n, used = 1, #fmt, false
+    while i <= n do
+      local c = string.sub(fmt, i, i)
+      if c == "\\" then
+        local nc = string.sub(fmt, i + 1, i + 1)
+        local esc = { n = "\n", t = "\t", r = "\r", a = "\a", b = "\b", f = "\f", v = "\v", ["\\"] = "\\", ['"'] = '"' }
+        if esc[nc] then
+          out[#out + 1] = esc[nc]
+          i = i + 2
+        elseif nc == "x" then
+          local h = string.match(fmt, "^%x%x?", i + 2) or ""
+          out[#out + 1] = string.char(tonumber(h, 16) or 0)
+          i = i + 2 + #h
+        elseif string.match(nc, "^%d") then
+          local o = string.match(fmt, "^[0-7][0-7]?[0-7]?", i + 1) or ""
+          out[#out + 1] = string.char(tonumber(o, 8) % 256)
+          i = i + 1 + #o
+        else
+          out[#out + 1] = "\\" .. (nc or "")
+          i = i + 2
+        end
+      elseif c == "%" then
+        local flags, width, prec, conv = string.match(fmt, "^%%([%-%+0 #]*)(%d*)(%.?%d*)(.)", i)
+        if not conv then return "printf: missing format character" end
+        i = i + 1 + #flags + #width + #prec + 1
+        if conv == "%" then
+          out[#out + 1] = "%"
+        elseif conv == "s" or conv == "d" or conv == "i" or conv == "u" or conv == "x" or conv == "X"
+          or conv == "o" or conv == "c" then
+          used = true
+          local a = args[ai]
+          ai = ai + 1
+          local body
+          if conv == "s" then
+            body = a or ""
+          elseif conv == "c" then
+            body = string.sub(tostring(a or ""), 1, 1)
+            if body == "" then body = "\0" end
+          else
+            local num = tonumber(a or "") or 0
+            if conv == "d" or conv == "i" then body = fmtNum(floor(num))
+            elseif conv == "u" then body = fmtNum(num % B32)
+            elseif conv == "x" then body = uhex(num)
+            elseif conv == "X" then body = string.upper(uhex(num))
+            else body = uoct(num) end
+          end
+          local wid = tonumber(width) or 0
+          if #body < wid then
+            local padn = wid - #body
+            if string.find(flags, "-", 1, true) then
+              body = body .. string.rep(" ", padn)
+            elseif string.find(flags, "0", 1, true) and conv ~= "s" and conv ~= "c" then
+              if string.sub(body, 1, 1) == "-" then
+                body = "-" .. string.rep("0", padn) .. string.sub(body, 2)
+              else
+                body = string.rep("0", padn) .. body
+              end
+            else
+              body = string.rep(" ", padn) .. body
+            end
+          end
+          out[#out + 1] = body
+        else
+          return "printf: %" .. conv .. ": invalid directive"
+        end
+      else
+        out[#out + 1] = c
+        i = i + 1
+      end
+    end
+    return nil, used
+  end
+  local err, used = run()
+  if err then return err .. "\n" end
+  while used and ai <= #args do
+    local e2, u2 = run()
+    if e2 then return e2 .. "\n" end
+    if not u2 then break end
+  end
+  return table.concat(out)
+end)
+
+defcmd("hexdump", "display file contents in hex and ASCII", "hexdump [-C] [file]", function(args, stdin, ctx)
+  local file
+  for i = 1, #args do
+    if args[i] ~= "-C" then file = args[i] end
+  end
+  local d, name, err = readTextArg(file, stdin, ctx)
+  if d == nil then return "hexdump: " .. name .. ": " .. fsErr(err) .. "\n" end
+  local res = {}
+  for off = 0, #d - 1, 16 do
+    local chunk = string.sub(d, off + 1, off + 16)
+    local h1, h2, a = {}, {}, {}
+    for i = 1, 8 do
+      local b = string.byte(chunk, i)
+      h1[i] = b and string.format("%02x", b) or "  "
+    end
+    for i = 9, 16 do
+      local b = string.byte(chunk, i)
+      h2[i - 8] = b and string.format("%02x", b) or "  "
+    end
+    for i = 1, #chunk do
+      local b = string.byte(chunk, i)
+      a[i] = (b >= 32 and b < 127) and string.char(b) or "."
+    end
+    res[#res + 1] = string.format("%08x  %s  %s  |%s|", off, table.concat(h1, " "), table.concat(h2, " "), table.concat(a))
+  end
+  return outOrEmpty(res)
+end)
+
+defcmd("true", "do nothing, successfully", "true", function(args, stdin, ctx)
+  return ""
+end)
+
+defcmd("false", "do nothing, unsuccessfully", "false", function(args, stdin, ctx)
+  ctx.status = "1"
+  return ""
+end)
+
+-- Windows cmd.exe style aliases (same idea as Wine/ReactOS shims)
+defcmd("ver", "Windows cmd style: show the version", "ver", function(args, stdin, ctx)
+  return "Lunix [Version " .. K.version .. "]\n"
+end)
+
+defcmd("cls", "Windows cmd style: clear the screen", "cls", function(args, stdin, ctx)
+  ctx.lines = {}
+  return ""
+end)
+
+defcmd("dir", "Windows cmd style: list files (ls -l)", "dir [path...]", function(args, stdin, ctx)
+  return SH.cmds.ls.fn(withArgs({ "-l" }, args), stdin, ctx)
+end)
+
+defcmd("type", "Windows cmd style: print a file (cat)", "type file", function(args, stdin, ctx)
+  return SH.cmds.cat.fn(args, stdin, ctx)
+end)
+
+defcmd("copy", "Windows cmd style: copy a file (cp)", "copy src dst", function(args, stdin, ctx)
+  return SH.cmds.cp.fn(args, stdin, ctx)
+end)
+
+defcmd("del", "Windows cmd style: delete files (rm)", "del file...", function(args, stdin, ctx)
+  return SH.cmds.rm.fn(withArgs({ "-f" }, args), stdin, ctx)
+end)
+
+defcmd("md", "Windows cmd style: make a folder (mkdir)", "md dir...", function(args, stdin, ctx)
+  return SH.cmds.mkdir.fn(args, stdin, ctx)
+end)
+
+defcmd("rd", "Windows cmd style: remove a folder (rmdir)", "rd dir...", function(args, stdin, ctx)
+  return SH.cmds.rmdir.fn(args, stdin, ctx)
+end)
+
 
 defcmd("touch", "create empty files", "touch file...", function(args, stdin, ctx)
   if #args == 0 then return "touch: missing operand\n" end
@@ -1971,11 +2824,11 @@ defcmd("neofetch", "show system info with logo", "neofetch", function(args, stdi
     "   ___",
     "  /   \\     " .. ctx.user .. "@" .. K.hostname,
     " | o o |    ---------------",
-    " |  ^  |    OS: Lunix 1.3 (Real Boy)",
+    " |  ^  |    OS: Lunix 1.4 (Real Boy)",
     " | \\_/ |    Kernel: " .. K.version,
     "  \\___/     Uptime: " .. fmtClock(uptimeSec()),
-    "  /|_|\\     Shell: lsh 1.3",
-    "            Desktop: LDE 1.3",
+    "  /|_|\\     Shell: lsh 1.4",
+    "            Desktop: LDE 1.4",
     "            Memory: " .. kb .. " KB / 64 MB",
   }
   return table.concat(lines, "\n") .. "\n"
@@ -2148,7 +3001,7 @@ end)
 --//////// Default file system image ////////
 
 local README = table.concat({
-  "Welcome to Lunix 1.3 (Real Boy) - a Unix-like Linux distro for TI-Nspire.",
+  "Welcome to Lunix 1.4 (Real Boy) - a Unix-like Linux distro for TI-Nspire.",
   "",
   "Accounts:  user / user     root / root",
   "",
@@ -2189,10 +3042,10 @@ fsFormat = function()
     FS.nodes[path] = { d = false, data = data, mode = mode or M644, uid = uid, gid = uid }
     FS.used = FS.used + #data
   end
-  put("/etc/os-release", "NAME=\"Lunix\"\nVERSION=\"1.3 (Real Boy)\"\nID=lunix\nPRETTY_NAME=\"Lunix 1.3\"\n")
+  put("/etc/os-release", "NAME=\"Lunix\"\nVERSION=\"1.4 (Real Boy)\"\nID=lunix\nPRETTY_NAME=\"Lunix 1.4\"\n")
   put("/etc/hostname", "nspire\n")
-  put("/etc/issue", "Lunix 1.3 (Real Boy)  nspire tty1\n")
-  put("/etc/motd", "Welcome to Lunix 1.3 (Real Boy)!\n\n * Docs: /usr/share/doc/readme.txt\n * Type 'help' for shell commands\n")
+  put("/etc/issue", "Lunix 1.4 (Real Boy)  nspire tty1\n")
+  put("/etc/motd", "Welcome to Lunix 1.4 (Real Boy)!\n\n * Docs: /usr/share/doc/readme.txt\n * Type 'help' for shell commands\n")
   put("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:Lunix User:/home/user:/bin/sh\n")
   put("/etc/shadow", "root:" .. hashPw("root") .. "\nuser:" .. hashPw("user") .. "\n", M600)
   put("/etc/group", "root:x:0:\nuser:x:1000:\n")
@@ -2200,6 +3053,8 @@ fsFormat = function()
   put("/etc/hosts", "127.0.0.1 localhost nspire\n")
   put("/etc/profile", "export PATH=/bin:/usr/bin\nexport HOME=/home/user\n")
   put("/etc/shells", "/bin/sh\n")
+  put("/etc/inittab", "# /etc/inittab - init(8) table (sysvinit format)\n::sysinit:/bin/mount -a\n::sysinit:/sbin/udevd --daemon\n::sysinit:/sbin/syslogd -n\ntty1::respawn:/bin/login\n::ctrlaltdel:/sbin/reboot\n::shutdown:/bin/umount -a -r\n")
+  put("/etc/nsswitch.conf", "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n")
   put("/etc/lde.conf", "resolution=auto\n")
   put("/var/lib/pkg/list", "")
   put("/var/log/messages", "")
@@ -2210,6 +3065,8 @@ fsFormat = function()
   put("/proc/loadavg", "", M444)
   put("/proc/mounts", "", M444)
   put("/proc/filesystems", "", M444)
+  put("/proc/stat", "", M444)
+  put("/proc/cmdline", "", M444)
   put("/dev/null", "", M666)
   put("/dev/zero", "", M666)
   put("/dev/random", "", M666)
@@ -2816,7 +3673,7 @@ defApp({
       input = "", hist = {}, hpos = 1, lines = {}, ask = nil, status = "0",
     }
     st.env.__status = "0"
-    pushLines(st, fs.read("/etc/motd") or "Lunix 1.3")
+    pushLines(st, fs.read("/etc/motd") or "Lunix 1.4")
     pushLines(st, "Shell: type 'help' for commands.")
     return st
   end,
@@ -3366,7 +4223,7 @@ defApp({
   end,
   draw = function(gc, st, x, y, w, h)
     fill(gc, C.panel, x, y, w, h)
-    text(gc, C.white, "Lunix 1.3 (Real Boy)", x + 10, y + 3, "b", 11)
+    text(gc, C.white, "Lunix 1.4 (Real Boy)", x + 10, y + 3, "b", 11)
     local files, dirs, nproc = 0, 0, 0
     for _, n in pairs(FS.nodes) do
       if n.d then dirs = dirs + 1 else files = files + 1 end
@@ -3374,7 +4231,7 @@ defApp({
     for _ in pairs(K.procs) do nproc = nproc + 1 end
     local nusers = #userRows()
     local lines = {
-      "Kernel " .. K.version .. "  Lua " .. _VERSION .. "  LDE 1.3",
+      "Kernel " .. K.version .. "  Lua " .. _VERSION .. "  LDE 1.4",
       K.session.user .. "@" .. K.hostname .. " (" .. (FS.uid == 0 and "root" or "user") .. ")  mem " .. string.format("%.0f", luaMemKB()) .. " KB",
       "Disk " .. sizeStr(FS.used) .. " / " .. sizeStr(FS.limit) .. "  " .. files .. " files  " .. dirs .. " dirs",
       "Image " .. sizeStr(FS.persisted) .. " / " .. sizeStr(MAX_CHUNKS * DISK_CHUNK) .. "  ps " .. nproc .. "  users " .. nusers,
@@ -3588,7 +4445,7 @@ local function drawWallpaper(gc)
   local mx, my = W - 58, 30
   arcFill(gc, {200, 214, 226}, mx - 20, my - 20, 40, 40)
   arcFill(gc, {34, 76, 100}, mx - 10, my - 24, 38, 38)
-  textRight(gc, {150, 186, 196}, "Lunix 1.3", W - 8, areaH - 14, "b", 8)
+  textRight(gc, {150, 186, 196}, "Lunix 1.4", W - 8, areaH - 14, "b", 8)
 end
 
 local function drawIcon(gc, id, x, y)
@@ -3757,7 +4614,7 @@ local function drawMenu(gc)
   fill(gc, C.panel, mx, my, mw, mh)
   frame(gc, C.accent, mx, my, mw, mh)
   fill(gc, C.accent2, mx + 1, my + 1, mw - 2, 13)
-  text(gc, C.white, "Lunix 1.3", mx + 6, my + 3, "b", 8)
+  text(gc, C.white, "Lunix 1.4", mx + 6, my + 3, "b", 8)
   textRight(gc, C.white, K.session.user, mx + mw - 6, my + 3, "r", 8)
   local sel = 0
   for i = 1, #items do if not items[i].sep then sel = sel + 1; if sel == G.menuSel then items[i].sel = true end end end
@@ -3777,7 +4634,7 @@ local function drawMenu(gc)
 end
 
 local BOOT_LINES = {
-  "[    0.000000] Lunix version 1.3.0-lunix (builder@nspire) #1",
+  "[    0.000000] Lunix version 1.4.0-lunix (builder@nspire) #1",
   "[    0.000000] Command line: root=/dev/ram0 rw quiet",
   "[    0.004000] TI-Nspire Lua virtual machine ready",
   "[    0.006000] RAM disk: 64 MB, 6000-byte save chunks",
@@ -3790,9 +4647,9 @@ local BOOT_LINES = {
   "[    0.052000] syslogd[3]: started system logger",
   "[    0.060000] init[1]: starting local services ...",
   "[    0.071000] init[1]: loading userland from /etc",
-  "[    0.080000] lunix login: starting login manager",
+  "[    0.080000] init: tty1::respawn:/bin/login",
   "",
-  "Lunix 1.3 (Real Boy)  nspire tty1",
+  "Lunix 1.4 (Real Boy)  nspire tty1",
 }
 
 local function drawBoot(gc)
@@ -3831,7 +4688,7 @@ local function drawLogin(gc)
   fill(gc, C.panel, px, py, pw, ph)
   frame(gc, C.accent, px, py, pw, ph)
   fill(gc, C.accent2, px + 1, py + 1, pw - 2, 16)
-  text(gc, C.white, "Lunix 1.3 (Real Boy)", px + 8, py + 4, "b", 9)
+  text(gc, C.white, "Lunix 1.4 (Real Boy)", px + 8, py + 4, "b", 9)
   textRight(gc, C.white, "tty1", px + pw - 8, py + 5, "r", 8)
   local lg = G.login
   text(gc, C.text, "login:", px + 10, py + 38, "r", 9)
@@ -3886,7 +4743,7 @@ end
 
 local function drawShutdown(gc)
   fill(gc, C.black, 0, 0, W, H)
-  textCenter(gc, C.accent, "Lunix 1.3", W / 2, 62, "b", 16)
+  textCenter(gc, C.accent, "Lunix 1.4", W / 2, 62, "b", 16)
   textCenter(gc, C.white, "System halted.", W / 2, 92, "b", 11)
   textCenter(gc, C.dim, "It is now safe to turn off your calculator.", W / 2, 112, "r", 8)
   textCenter(gc, C.dim, "Press ENTER to start again.", W / 2, 130, "r", 8)

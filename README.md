@@ -1,4 +1,4 @@
-# Lunix 1.3 "Real Boy"
+# Lunix 1.4 "Real Boy"
 
 A tiny Unix-like Linux distro for the TI-Nspire, written in **one Lua file**.
 
@@ -8,7 +8,7 @@ desktop session, and gives you a root filesystem, a shell, and a window
 manager, all inside a single TI-Nspire Lua document.
 
 ```
-lunix.lua        1 file, about 150 KB, ASCII only, Lua 5.1 compatible
+lunix.lua        1 file, about 175 KB, ASCII only, Lua 5.1 compatible
 RAM disk         64 MB file system budget
 Saved image      up to ~240 KB in TI variables lnosc, lnos1..lnos40
 UI               318 x 212 window (TI-Nspire page), mouse or touchpad
@@ -35,19 +35,20 @@ UI               318 x 212 window (TI-Nspire page), mouse or touchpad
 - Shell scripts: `sh hello.sh` (a demo script is in `/home/user`).
 - Tab completion for command names and file paths.
 - Command history with the up/down arrows.
-- About 57 commands:
+- About 80 commands:
 
-  `adduser cat cd chmod chown clear cp date deluser df dmesg du echo edit
-  env exit export find free grep halt head help history hostname id kill
-  logout ls mkdir mount mv neofetch passwd pkg poweroff ps pwd reboot rm
-  rmdir set setres sh shutdown sort stat su tail touch tree uname uniq
-  unset uptime wc which who whoami`
+  `adduser base64 cat cd chmod chown cksum clear cls copy cp cut date del
+  deluser df dir dmesg du echo edit env exit export expr false find free
+  grep halt head help hexdump history hostname id kill logout ls md md5sum
+  mkdir mount mv neofetch nl passwd pkg poweroff printf ps pwd rd reboot
+  rev rm rmdir seq set setres sha256sum sh shutdown sort stat su tac tail
+  touch tr tree true type uname uniq unset uptime ver wc which who whoami`
 
 - Package manager: `pkg install cowsay`, `pkg install fortune`
   (run `su root` first).
 - `neofetch` prints the penguin and system info.
 
-### Desktop (LDE 1.3)
+### Desktop (LDE 1.4)
 - **Window manager**: overlapping windows, focus, drag the title bar to
   move, drag the bottom-right corner to resize, minimize / maximize / close
   buttons, double-click a title bar to maximize.
@@ -91,6 +92,35 @@ The allowed range is 250 x 185 to 476 x 316. The choice is stored in
 `/etc/lde.conf` (`resolution=auto` or `resolution=WxH`) and is kept after
 a reboot and in the saved disk image. App windows, the start menu, icons
 and the mouse are all scaled to match.
+
+## Based on real projects
+
+Lunix is not a copy of any operating system. It is one Lua file. But its
+tools, files and output formats follow real open-source projects and
+standards, and the algorithms are re-implemented in Lua from them:
+
+- **Linux kernel**: `/proc/version`, `/proc/cpuinfo`, `/proc/meminfo`,
+  `/proc/stat`, `/proc/loadavg`, `/proc/cmdline`, `/proc/mounts` and
+  `/proc/filesystems` use the Linux field names, order and text format.
+  Boot messages use the Linux `dmesg` style. `/etc/os-release` and
+  `/etc/fstab` use the standard Linux formats.
+- **sysvinit / BusyBox init**: `/etc/inittab` uses the sysvinit table
+  format, with `tty1::respawn:/bin/login`.
+- **GNU coreutils and BusyBox**: command names, options and output
+  formats for `seq`, `tr`, `cut`, `tac`, `nl`, `printf`, `md5sum`,
+  `sha256sum`, `expr`, `true`, `false` (`md5sum` prints
+  `<hex>  <name>`, `printf` handles `%05d`, `%x`, `\n`, `\t` and format
+  reuse, `expr` sets the exit status).
+- **util-linux**: `rev` and `hexdump -C` (canonical hex + ASCII dump).
+- **RFC 6234 / FIPS 180-4**: SHA-256. **RFC 1321**: MD5.
+  **RFC 4648**: base64. **POSIX cksum** (FreeBSD `usr.bin/cksum`):
+  CRC-32 table and algorithm.
+- **Windows cmd.exe**: `ver`, `cls`, `dir`, `type`, `copy`, `del`, `md`,
+  `rd` work as aliases of the Unix tools.
+
+The checksum and hash commands are checked against the real test vectors
+(`sha256sum` of `abc` is `ba7816bf...20015ad`, `md5sum` of `abc` is
+`900150983cd24fb0d6963f7d28e17f72`, `cksum` of `abc` is `1219131554 3`).
 
 ## Install
 

@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.4 "Real Boy" (2026-12-21)
+
+### Added
+- Real hash and checksum tools, ported from the standards and real
+  projects into Lua: `sha256sum` (FIPS 180-4 / RFC 6234), `md5sum`
+  (RFC 1321), `cksum` (POSIX CRC-32, FreeBSD cksum) and `base64`
+  (RFC 4648, `-d` to decode).
+- GNU coreutils style commands: `seq`, `tr`, `cut`, `tac`, `nl`, `printf`
+  (`%s %d %x %05d`, escapes, format reuse), `expr` (integer math,
+  comparisons, `length`, `substr`), `true`, `false`.
+- util-linux style commands: `rev`, `hexdump -C`.
+- Windows cmd.exe style aliases: `ver`, `cls`, `dir`, `type`, `copy`,
+  `del`, `md`, `rd`.
+- Linux `/proc` formats: new `/proc/stat` and `/proc/cmdline`, and
+  `/proc/meminfo` changed to the Linux field names and order
+  (`MemTotal`, `MemFree`, `MemAvailable`, `Buffers`, `Cached`, ...).
+- `/etc/inittab` (sysvinit format, `tty1::respawn:/bin/login`) and
+  `/etc/nsswitch.conf`. The boot log now shows the inittab respawn line.
+
+### Changed
+- The 32-bit hash and CRC code uses plain float math, so it works on
+  Lua 5.1 (TI-Nspire) and on Lua 5.3 computers.
+- Version strings now read `Lunix 1.4 "Real Boy"` and `1.4.0-lunix`.
+
 ## 1.3 "Real Boy" (2026-12-21)
 
 ### Added
