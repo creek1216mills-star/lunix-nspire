@@ -10,6 +10,16 @@ Do not wait for the user to ask.
 - Bump the version in `lunix.lua`, update `CHANGELOG.md` and `README.md`
   when behavior changes, then commit, push `main`, and push a tag
   `vX.Y.Z`.
+- **Change the version name (codename) at every release.** Each release
+  gets a new number AND a new name, for example 1.0 "Tux Jr.", 2.0
+  "Real Boy". Change it in all version strings in `lunix.lua` (header,
+  `K.version`, boot banner, login and desktop title, Settings title,
+  `LDE` and `lsh` labels), the `README.md` title, the `CHANGELOG.md`
+  heading, and the GitHub release title. Do not reuse the old name.
+  Names used so far: 1.0 "Tux Jr.", 1.1 to 2.0 "Real Boy".
+- Make a GitHub release for every tag: title `Lunix X.Y "Name"`, notes
+  from the `CHANGELOG.md` section, and the `lunix.lua` asset from that
+  tag. The newest release must be marked latest.
 - Never print GitHub tokens or credentials.
 - Delete temporary test files before the commit.
 
