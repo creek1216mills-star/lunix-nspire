@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3 "Real Boy" (2026-12-21)
+
+### Added
+- Fullscreen: the maximize button (or double-click on the title bar) makes
+  a window fill the whole screen and hides the panel. Click again to leave.
+- Shutdown button: a power icon at the right end of the panel. It opens a
+  small box with Shut down and Cancel (`ENTER`/`Y` = shut down,
+  `ESC`/`N` = cancel).
+- User accounts: `adduser NAME` (root only) asks for a password two times,
+  creates `/home/NAME` with the right owner, and adds the account to
+  `/etc/passwd`, `/etc/shadow` and `/etc/group` (uid 1001+).
+- `deluser NAME` (root only) removes a user account. It refuses to delete
+  `root`, `user`, or the user that is logged in.
+- The login screen now lists all account names from `/etc/passwd`, and
+  Settings shows the number of user accounts.
+
+### Changed
+- Version strings now read `Lunix 1.3 "Real Boy"` and `1.3.0-lunix`.
+- Panel layout: uptime clock moved left to make room for the shutdown
+  button.
+
 ## 1.2 "Real Boy" (2026-12-21)
 
 ### Added

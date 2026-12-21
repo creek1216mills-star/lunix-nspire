@@ -1,5 +1,5 @@
 --[[
-  Lunix 1.2 "Real Boy" - a Unix-like Linux distro in one TI-Nspire Lua file.
+  Lunix 1.3 "Real Boy" - a Unix-like Linux distro in one TI-Nspire Lua file.
 
   Run: paste into TI-Nspire Script Editor (or computer software), save the
   document (.tns), then send it to the calculator.
@@ -7,12 +7,15 @@
   Login accounts:  user / user    root / root
   The desktop has overlapping windows, a taskbar, a start menu, a login
   screen, a root filesystem with permissions, and a shell with pipes,
-  redirection, scripts, tab completion, and about 55 commands.
+  redirection, scripts, tab completion, and about 57 commands.
   Apps: Files, Editor, Calculator, Terminal, Paint, Monitor, Logs, Settings.
+  Maximize (or double-click the title bar) makes a window fullscreen.
+  The panel has a shutdown button (power icon, right end).
+  User accounts: 'adduser NAME' and 'deluser NAME' (root), 'passwd', 'su'.
   Settings and 'setres' change the resolution (auto, or custom WxH from
   250x185 to 476x316) and scale it to fit the real window.
   Disk image saves to TI variables lnosc, lnos1..lnos40 (max ~240 KB).
-  RAM file system budget: 64 MB.  Version 1.2 "Real Boy".
+  RAM file system budget: 64 MB.  Version 1.3 "Real Boy".
 ]]
 
 local RAM_LIMIT  = 64 * 1024 * 1024
@@ -273,7 +276,7 @@ end
 --//////// Kernel state ////////
 
 local K = {
-  version = "1.2.0-lunix",
+  version = "1.3.0-lunix",
   hostname = "nspire",
   session = { user = "root", uid = 0, home = "/root" },
   procs = {},
@@ -1796,6 +1799,88 @@ defcmd("passwd", "change a password", "passwd [user]", function(args, stdin, ctx
   return ""
 end)
 
+defcmd("adduser", "add a user account (root)", "adduser NAME", function(args, stdin, ctx)
+  if ctx.uid ~= 0 then return "adduser: you must be root (try 'su root')\n" end
+  local name = args[1]
+  if not name then return "adduser: usage: adduser NAME\n" end
+  if #name > 16 or not string.match(name, "^[a-z][a-z0-9_%-]*$") then
+    return "adduser: invalid name (use lowercase letters, digits, _ and -)\n"
+  end
+  if userByName(name) then return "adduser: user '" .. name .. "' already exists\n" end
+  local rows = userRows()
+  local uid = 1000
+  for i = 1, #rows do
+    local v = tonumber(rows[i][3]) or 0
+    if v >= uid then uid = v + 1 end
+  end
+  if uid < 1001 then uid = 1001 end
+  local home = "/home/" .. name
+  local function create(pw)
+    local old = FS.uid
+    FS.uid = 0
+    local function append(path, line)
+      local txt = fs.read(path) or ""
+      if txt ~= "" and string.sub(txt, -1) ~= "\n" then txt = txt .. "\n" end
+      return fs.write(path, txt .. line .. "\n")
+    end
+    local ok, err = append("/etc/passwd", name .. ":x:" .. uid .. ":" .. uid .. ":" .. name .. ":" .. home .. ":/bin/sh")
+    if ok then ok, err = append("/etc/group", name .. ":x:" .. uid .. ":") end
+    if ok and not FS.nodes[home] then
+      local mok = fs.mkdir(home, M755)
+      if mok then fs.chown(home, uid) end
+    end
+    FS.uid = old
+    if not ok then return nil, err end
+    setPassword(name, pw)
+    return true
+  end
+  ctx.ask = {
+    label = "New password for " .. name .. ": ", hidden = true,
+    fn = function(t1)
+      if #t1 < 1 then pushLines(ctx, "adduser: empty password, account not created") return end
+      ctx.ask = {
+        label = "Retype password: ", hidden = true,
+        fn = function(t2)
+          if t1 ~= t2 then pushLines(ctx, "adduser: passwords do not match") return end
+          local ok, err = create(t1)
+          if ok then
+            klog("adduser: new user " .. name .. " uid " .. uid)
+            pushLines(ctx, "adduser: user '" .. name .. "' added (uid " .. uid .. ")")
+            pushLines(ctx, "adduser: home " .. home .. " created")
+            pushLines(ctx, "adduser: change the password with 'passwd " .. name .. "'")
+          else
+            pushLines(ctx, "adduser: " .. fsErr(err))
+          end
+        end,
+      }
+    end,
+  }
+  return ""
+end)
+
+defcmd("deluser", "delete a user account (root)", "deluser NAME", function(args, stdin, ctx)
+  if ctx.uid ~= 0 then return "deluser: you must be root (try 'su root')\n" end
+  local name = args[1]
+  if not name then return "deluser: usage: deluser NAME\n" end
+  if name == "root" or name == "user" then return "deluser: cannot delete system account '" .. name .. "'\n" end
+  if not userByName(name) then return "deluser: user '" .. name .. "' does not exist\n" end
+  if K.session and K.session.user == name then return "deluser: user '" .. name .. "' is logged in\n" end
+  local old = FS.uid
+  FS.uid = 0
+  for _, path in ipairs({ "/etc/passwd", "/etc/shadow", "/etc/group" }) do
+    local txt = fs.read(path) or ""
+    local out = {}
+    for line in string.gmatch(txt .. "\n", "([^\r\n]*)\n") do
+      if line ~= "" and string.match(line, "^([^:]+):") ~= name then out[#out + 1] = line end
+    end
+    fs.write(path, table.concat(out, "\n") .. (#out > 0 and "\n" or ""))
+  end
+  FS.uid = old
+  fsSave()
+  klog("deluser: removed user " .. name)
+  return "deluser: user '" .. name .. "' removed (home " .. "/home/" .. name .. " kept)\n"
+end)
+
 defcmd("uname", "print system name", "uname [-a|-r|-s|-m|-n]", function(args, stdin, ctx)
   local f = args[1] or "-s"
   if f == "-a" then
@@ -1886,11 +1971,11 @@ defcmd("neofetch", "show system info with logo", "neofetch", function(args, stdi
     "   ___",
     "  /   \\     " .. ctx.user .. "@" .. K.hostname,
     " | o o |    ---------------",
-    " |  ^  |    OS: Lunix 1.2 (Real Boy)",
+    " |  ^  |    OS: Lunix 1.3 (Real Boy)",
     " | \\_/ |    Kernel: " .. K.version,
     "  \\___/     Uptime: " .. fmtClock(uptimeSec()),
-    "  /|_|\\     Shell: lsh 1.2",
-    "            Desktop: LDE 1.2",
+    "  /|_|\\     Shell: lsh 1.3",
+    "            Desktop: LDE 1.3",
     "            Memory: " .. kb .. " KB / 64 MB",
   }
   return table.concat(lines, "\n") .. "\n"
@@ -2063,7 +2148,7 @@ end)
 --//////// Default file system image ////////
 
 local README = table.concat({
-  "Welcome to Lunix 1.2 (Real Boy) - a Unix-like Linux distro for TI-Nspire.",
+  "Welcome to Lunix 1.3 (Real Boy) - a Unix-like Linux distro for TI-Nspire.",
   "",
   "Accounts:  user / user     root / root",
   "",
@@ -2104,10 +2189,10 @@ fsFormat = function()
     FS.nodes[path] = { d = false, data = data, mode = mode or M644, uid = uid, gid = uid }
     FS.used = FS.used + #data
   end
-  put("/etc/os-release", "NAME=\"Lunix\"\nVERSION=\"1.2 (Real Boy)\"\nID=lunix\nPRETTY_NAME=\"Lunix 1.2\"\n")
+  put("/etc/os-release", "NAME=\"Lunix\"\nVERSION=\"1.3 (Real Boy)\"\nID=lunix\nPRETTY_NAME=\"Lunix 1.3\"\n")
   put("/etc/hostname", "nspire\n")
-  put("/etc/issue", "Lunix 1.2 (Real Boy)  nspire tty1\n")
-  put("/etc/motd", "Welcome to Lunix 1.2 (Real Boy)!\n\n * Docs: /usr/share/doc/readme.txt\n * Type 'help' for shell commands\n")
+  put("/etc/issue", "Lunix 1.3 (Real Boy)  nspire tty1\n")
+  put("/etc/motd", "Welcome to Lunix 1.3 (Real Boy)!\n\n * Docs: /usr/share/doc/readme.txt\n * Type 'help' for shell commands\n")
   put("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:Lunix User:/home/user:/bin/sh\n")
   put("/etc/shadow", "root:" .. hashPw("root") .. "\nuser:" .. hashPw("user") .. "\n", M600)
   put("/etc/group", "root:x:0:\nuser:x:1000:\n")
@@ -2731,7 +2816,7 @@ defApp({
       input = "", hist = {}, hpos = 1, lines = {}, ask = nil, status = "0",
     }
     st.env.__status = "0"
-    pushLines(st, fs.read("/etc/motd") or "Lunix 1.2")
+    pushLines(st, fs.read("/etc/motd") or "Lunix 1.3")
     pushLines(st, "Shell: type 'help' for commands.")
     return st
   end,
@@ -3281,17 +3366,18 @@ defApp({
   end,
   draw = function(gc, st, x, y, w, h)
     fill(gc, C.panel, x, y, w, h)
-    text(gc, C.white, "Lunix 1.2 (Real Boy)", x + 10, y + 3, "b", 11)
+    text(gc, C.white, "Lunix 1.3 (Real Boy)", x + 10, y + 3, "b", 11)
     local files, dirs, nproc = 0, 0, 0
     for _, n in pairs(FS.nodes) do
       if n.d then dirs = dirs + 1 else files = files + 1 end
     end
     for _ in pairs(K.procs) do nproc = nproc + 1 end
+    local nusers = #userRows()
     local lines = {
-      "Kernel " .. K.version .. "  Lua " .. _VERSION .. "  LDE 1.2",
+      "Kernel " .. K.version .. "  Lua " .. _VERSION .. "  LDE 1.3",
       K.session.user .. "@" .. K.hostname .. " (" .. (FS.uid == 0 and "root" or "user") .. ")  mem " .. string.format("%.0f", luaMemKB()) .. " KB",
       "Disk " .. sizeStr(FS.used) .. " / " .. sizeStr(FS.limit) .. "  " .. files .. " files  " .. dirs .. " dirs",
-      "Image " .. sizeStr(FS.persisted) .. " / " .. sizeStr(MAX_CHUNKS * DISK_CHUNK) .. "  ps " .. nproc,
+      "Image " .. sizeStr(FS.persisted) .. " / " .. sizeStr(MAX_CHUNKS * DISK_CHUNK) .. "  ps " .. nproc .. "  users " .. nusers,
       "Screen " .. resolutionLabel(),
       "Window " .. floor(PW) .. "x" .. floor(PH) .. "  up " .. fmtClock(uptimeSec()),
     }
@@ -3346,7 +3432,7 @@ defApp({
 --//////// Desktop state and drawing ////////
 
 local G = {
-  mode = "boot", bootT = 0, sel = 1, menu = false, menuSel = 1,
+  mode = "boot", bootT = 0, sel = 1, menu = false, menuSel = 1, power = false,
   windows = {}, focus = nil, drag = nil, capture = nil,
   mx = 0, my = 0, mouseSeen = false, shownSec = -1, pending = nil,
   login = { user = "", pass = "", field = "user", err = "" },
@@ -3409,7 +3495,7 @@ end
 local function clampWindows()
   for i = 1, #G.windows do
     local win = G.windows[i]
-    if win.max then win.x, win.y, win.w, win.h = 0, 0, W, H - PB - TH end
+    if win.max then win.x, win.y, win.w, win.h = 0, 0, W, H - TH end
     local minW = win.def.minW or 140
     local minH = win.def.minH or 70
     if win.w > W - 2 then win.w = math.max(minW, W - 2) end
@@ -3502,7 +3588,7 @@ local function drawWallpaper(gc)
   local mx, my = W - 58, 30
   arcFill(gc, {200, 214, 226}, mx - 20, my - 20, 40, 40)
   arcFill(gc, {34, 76, 100}, mx - 10, my - 24, 38, 38)
-  textRight(gc, {150, 186, 196}, "Lunix 1.2", W - 8, areaH - 14, "b", 8)
+  textRight(gc, {150, 186, 196}, "Lunix 1.3", W - 8, areaH - 14, "b", 8)
 end
 
 local function drawIcon(gc, id, x, y)
@@ -3587,7 +3673,7 @@ local function panelSlots()
   local slots = {}
   local n = #G.windows
   if n == 0 then return slots end
-  local x0, x1 = 46, W - 52
+  local x0, x1 = 46, W - 72
   local avail = x1 - x0
   local tw = floor(avail / n)
   if tw > 78 then tw = 78 end
@@ -3623,15 +3709,23 @@ local function drawPanel(gc)
     text(gc, col, fitText(gc, winTitle(win), s.w - 6, "r", 8), s.x + 3, py + 5, "r", 8)
   end
   if extra and extra > 0 then
-    textRight(gc, C.dim, "+" .. extra, W - 54, py + 5, "r", 8)
+    textRight(gc, C.dim, "+" .. extra, W - 74, py + 5, "r", 8)
   end
   if #G.windows == 0 then
     text(gc, C.dim, "Desktop  -  ESC = menu", 52, py + 5, "r", 8)
   end
   local sec = G.shownSec
   if sec < 0 then sec = uptimeSec() end
-  fill(gc, C.panel2, W - 48, py + 2, 46, PB - 4)
-  textCenter(gc, C.dim, "UP " .. fmtClock(sec), W - 25, py + 5, "r", 8)
+  fill(gc, C.panel2, W - 68, py + 2, 44, PB - 4)
+  textCenter(gc, C.dim, "UP " .. fmtClock(sec), W - 46, py + 5, "r", 8)
+  -- Shutdown button (power icon) at the right end of the panel
+  local pbg = G.power and {150, 54, 54} or {78, 32, 38}
+  fill(gc, pbg, W - 21, py + 2, 19, PB - 4)
+  if G.power then frame(gc, C.warn, W - 21, py + 2, 19, PB - 4) end
+  local cx, cy = W - 12, py + floor(PB / 2)
+  frame(gc, C.white, cx - 4, cy - 3, 8, 8)
+  fill(gc, pbg, cx - 1, cy - 5, 3, 5)
+  fill(gc, C.white, cx, cy - 5, 1, 5)
 end
 
 local function menuItems()
@@ -3663,7 +3757,7 @@ local function drawMenu(gc)
   fill(gc, C.panel, mx, my, mw, mh)
   frame(gc, C.accent, mx, my, mw, mh)
   fill(gc, C.accent2, mx + 1, my + 1, mw - 2, 13)
-  text(gc, C.white, "Lunix 1.2", mx + 6, my + 3, "b", 8)
+  text(gc, C.white, "Lunix 1.3", mx + 6, my + 3, "b", 8)
   textRight(gc, C.white, K.session.user, mx + mw - 6, my + 3, "r", 8)
   local sel = 0
   for i = 1, #items do if not items[i].sep then sel = sel + 1; if sel == G.menuSel then items[i].sel = true end end end
@@ -3683,7 +3777,7 @@ local function drawMenu(gc)
 end
 
 local BOOT_LINES = {
-  "[    0.000000] Lunix version 1.2.0-lunix (builder@nspire) #1",
+  "[    0.000000] Lunix version 1.3.0-lunix (builder@nspire) #1",
   "[    0.000000] Command line: root=/dev/ram0 rw quiet",
   "[    0.004000] TI-Nspire Lua virtual machine ready",
   "[    0.006000] RAM disk: 64 MB, 6000-byte save chunks",
@@ -3698,7 +3792,7 @@ local BOOT_LINES = {
   "[    0.071000] init[1]: loading userland from /etc",
   "[    0.080000] lunix login: starting login manager",
   "",
-  "Lunix 1.2 (Real Boy)  nspire tty1",
+  "Lunix 1.3 (Real Boy)  nspire tty1",
 }
 
 local function drawBoot(gc)
@@ -3737,7 +3831,7 @@ local function drawLogin(gc)
   fill(gc, C.panel, px, py, pw, ph)
   frame(gc, C.accent, px, py, pw, ph)
   fill(gc, C.accent2, px + 1, py + 1, pw - 2, 16)
-  text(gc, C.white, "Lunix 1.2 (Real Boy)", px + 8, py + 4, "b", 9)
+  text(gc, C.white, "Lunix 1.3 (Real Boy)", px + 8, py + 4, "b", 9)
   textRight(gc, C.white, "tty1", px + pw - 8, py + 5, "r", 8)
   local lg = G.login
   text(gc, C.text, "login:", px + 10, py + 38, "r", 9)
@@ -3759,13 +3853,40 @@ local function drawLogin(gc)
   frame(gc, C.accent, bx, by, bw, bh)
   textCenter(gc, C.white, "Log in", bx + bw / 2, by + 3, "b", 8)
   if lg.err ~= "" then text(gc, C.danger, lg.err, px + 126, py + 78, "r", 8) end
-  textCenter(gc, C.dim, "accounts:  user / user    root / root", px + pw / 2, py + 98, "r", 8)
+  local names = {}
+  local rows = userRows()
+  for i = 1, #rows do names[#names + 1] = rows[i][1] end
+  local acc = "accounts:  "
+  for i = 1, #names do
+    acc = acc .. names[i] .. (i < #names and "  " or "")
+  end
+  textCenter(gc, C.dim, fitText(gc, acc, pw - 20, "r", 8), px + pw / 2, py + 98, "r", 8)
   textCenter(gc, C.dim, "TAB = next field   ENTER = log in", px + pw / 2, py + 110, "r", 7)
+end
+
+local function powerGeom()
+  local w, h = 122, 46
+  local px, py = W - w - 2, H - PB - h - 2
+  return px, py, w, h, px + 6, py + 26, 60, 15, px + 70, py + 26, 46, 15
+end
+
+local function drawPowerDialog(gc)
+  local px, py, w, h, sx, sy, sw, sh, cx, cy, cw, ch = powerGeom()
+  fill(gc, {4, 6, 10}, px + 2, py + 2, w, h)
+  fill(gc, C.panel, px, py, w, h)
+  frame(gc, C.danger, px, py, w, h)
+  text(gc, C.white, "Power off the computer?", px + 8, py + 7, "b", 8)
+  fill(gc, C.danger, sx, sy, sw, sh)
+  frame(gc, C.warn, sx, sy, sw, sh)
+  textCenter(gc, C.white, "Shut down", sx + sw / 2, sy + 3, "b", 8)
+  fill(gc, C.panel2, cx, cy, cw, ch)
+  frame(gc, C.edge, cx, cy, cw, ch)
+  textCenter(gc, C.text, "Cancel", cx + cw / 2, cy + 3, "b", 8)
 end
 
 local function drawShutdown(gc)
   fill(gc, C.black, 0, 0, W, H)
-  textCenter(gc, C.accent, "Lunix 1.2", W / 2, 62, "b", 16)
+  textCenter(gc, C.accent, "Lunix 1.3", W / 2, 62, "b", 16)
   textCenter(gc, C.white, "System halted.", W / 2, 92, "b", 11)
   textCenter(gc, C.dim, "It is now safe to turn off your calculator.", W / 2, 112, "r", 8)
   textCenter(gc, C.dim, "Press ENTER to start again.", W / 2, 130, "r", 8)
@@ -3851,6 +3972,7 @@ local function winAt(x, y)
   return nil
 end
 
+-- Maximize fills the whole screen (fullscreen): the panel is hidden.
 local function wmToggleMax(win)
   if win.max then
     local r = win.restore or { x = 6, y = 4, w = 240, h = 150 }
@@ -3859,9 +3981,11 @@ local function wmToggleMax(win)
     win.restore = nil
   else
     win.restore = { x = win.x, y = win.y, w = win.w, h = win.h }
-    win.x, win.y, win.w, win.h = 0, 0, W, H - PB - TH
+    win.x, win.y, win.w, win.h = 0, 0, W, H - TH
     win.max = true
+    G.power = false
   end
+  redraw()
 end
 
 local function wmAction(win, r)
@@ -3921,8 +4045,28 @@ end
 
 local function drawWindows(gc)
   for i = 1, #G.windows do
-    if not G.windows[i].min then drawWindow(gc, G.windows[i]) end
+    local win = G.windows[i]
+    if not win.min and not win.max then drawWindow(gc, win) end
   end
+end
+
+local function hasFullscreen()
+  for i = 1, #G.windows do
+    local win = G.windows[i]
+    if not win.min and win.max then return true end
+  end
+  return false
+end
+
+local function drawFullscreen(gc)
+  local top = nil
+  for i = 1, #G.windows do
+    local win = G.windows[i]
+    if not win.min and win.max then
+      if win == G.focus then top = win else drawWindow(gc, win) end
+    end
+  end
+  if top then drawWindow(gc, top) end
 end
 
 local function drawPointer(gc)
@@ -3957,6 +4101,7 @@ local function bootSystem()
   G.sel = 1
   G.menuSel = 1
   G.pending = nil
+  G.power = false
   if SH.loadPkgs then SH.loadPkgs() end
 end
 
@@ -3970,6 +4115,7 @@ end
 
 local function gotoLogin()
   G.mode = "login"
+  G.power = false
   G.login = { user = "", pass = "", field = "user", err = "" }
   G.bootT = 0
   redraw()
@@ -3994,6 +4140,7 @@ local function startSession(u)
   G.sel = 1
   G.menu = false
   G.menuSel = 1
+  G.power = false
   G.shownSec = -1
   G.drawErr = nil
   klog("session opened for user " .. u.name)
@@ -4102,6 +4249,7 @@ local function desktopKey(ev, a)
   elseif ev == "esc" then
     G.menu = true
     G.menuSel = 1
+    G.power = false
   end
   redraw()
 end
@@ -4160,6 +4308,17 @@ local function handleKey(ev, a)
     end
     return
   end
+  if G.power then
+    if ev == "enter" or (ev == "char" and (a == "y" or a == "Y")) then
+      G.power = false
+      G.pending = "poweroff"
+      processPending()
+    elseif ev == "esc" or (ev == "char" and (a == "n" or a == "N")) then
+      G.power = false
+    end
+    redraw()
+    return
+  end
   if G.focus then
     sendKey(G.focus, ev, a)
     processPending()
@@ -4190,6 +4349,17 @@ local function mouseDown(x, y)
     redraw()
     return
   end
+  if G.power then
+    local px, py, pw, ph, sx, sy, sw, sh, cx, cy, cw, ch = powerGeom()
+    G.power = false
+    if x >= sx and x <= sx + sw and y >= sy and y <= sy + sh then
+      G.pending = "poweroff"
+      processPending()
+      return
+    end
+    redraw()
+    return
+  end
   if G.menu then
     local mx, my, mw, mh, items, rowh = menuGeom()
     if x >= mx and x <= mx + mw and y >= my and y <= my + mh then
@@ -4205,7 +4375,14 @@ local function mouseDown(x, y)
     if not (y >= H - PB and x <= 44) then G.menu = false end
   end
   if y >= H - PB then
+    if x >= W - 22 then
+      G.power = not G.power
+      G.menu = false
+      redraw()
+      return
+    end
     if x >= 0 and x <= 44 then
+      G.power = false
       G.menu = not G.menu
       G.menuSel = 1
       redraw()
@@ -4440,8 +4617,13 @@ function on.paint(gc)
   drawWallpaper(gc)
   drawDesktopIcons(gc)
   drawWindows(gc)
-  drawPanel(gc)
-  if G.menu then drawMenu(gc) end
+  local full = hasFullscreen()
+  if not full then
+    drawPanel(gc)
+    if G.menu then drawMenu(gc) end
+    if G.power then drawPowerDialog(gc) end
+  end
+  drawFullscreen(gc)
   drawPointer(gc)
 end
 

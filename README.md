@@ -1,4 +1,4 @@
-# Lunix 1.2 "Real Boy"
+# Lunix 1.3 "Real Boy"
 
 A tiny Unix-like Linux distro for the TI-Nspire, written in **one Lua file**.
 
@@ -8,7 +8,7 @@ desktop session, and gives you a root filesystem, a shell, and a window
 manager, all inside a single TI-Nspire Lua document.
 
 ```
-lunix.lua        1 file, about 140 KB, ASCII only, Lua 5.1 compatible
+lunix.lua        1 file, about 150 KB, ASCII only, Lua 5.1 compatible
 RAM disk         64 MB file system budget
 Saved image      up to ~240 KB in TI variables lnosc, lnos1..lnos40
 UI               318 x 212 window (TI-Nspire page), mouse or touchpad
@@ -35,22 +35,28 @@ UI               318 x 212 window (TI-Nspire page), mouse or touchpad
 - Shell scripts: `sh hello.sh` (a demo script is in `/home/user`).
 - Tab completion for command names and file paths.
 - Command history with the up/down arrows.
-- About 55 commands:
+- About 57 commands:
 
-  `cat cd chmod chown clear cp date df dmesg du echo edit env exit export
-  find free grep halt head help history hostname id kill logout ls mkdir
-  mount mv neofetch passwd pkg poweroff ps pwd reboot rm rmdir set setres
-  sh shutdown sort stat su tail touch tree uname uniq unset uptime wc which
-  who whoami`
+  `adduser cat cd chmod chown clear cp date deluser df dmesg du echo edit
+  env exit export find free grep halt head help history hostname id kill
+  logout ls mkdir mount mv neofetch passwd pkg poweroff ps pwd reboot rm
+  rmdir set setres sh shutdown sort stat su tail touch tree uname uniq
+  unset uptime wc which who whoami`
 
 - Package manager: `pkg install cowsay`, `pkg install fortune`
   (run `su root` first).
 - `neofetch` prints the penguin and system info.
 
-### Desktop (LDE 1.2)
+### Desktop (LDE 1.3)
 - **Window manager**: overlapping windows, focus, drag the title bar to
   move, drag the bottom-right corner to resize, minimize / maximize / close
   buttons, double-click a title bar to maximize.
+- **Fullscreen**: the maximize button (or a double click on the title bar)
+  makes the window fill the whole screen. The panel is hidden while a
+  window is fullscreen. Click the button again to go back.
+- **Shutdown button**: the power icon at the right end of the panel, next
+  to the uptime clock. A click opens a small box with **Shut down** and
+  **Cancel**. `ENTER` or `Y` shuts down; `ESC` or `N` cancels.
 - **Panel**: start menu button, task buttons for open windows, uptime tray.
 - **Desktop icons**: click to select, click again to open (or `ENTER`).
 - **Mouse and touchpad**: works on TI-Nspire CX II touchpad and in
@@ -121,6 +127,16 @@ logs in. Shutdown screen: `ENTER` starts again.
 Files created by `user` are owned by `user`. System folders like `/etc`
 and `/etc/shadow` are read-only for `user`. Use `su root` in a terminal to
 become root (it asks for the root password).
+
+### User accounts
+- `adduser NAME` (as root) makes a new account. It asks for the password
+  two times, creates `/home/NAME`, and adds lines to `/etc/passwd`,
+  `/etc/shadow` and `/etc/group`. New accounts get uid 1001, 1002, ...
+- New accounts can log in on the login screen. The login screen lists all
+  account names.
+- `deluser NAME` (as root) removes an account. It refuses to delete
+  `root`, `user`, or the user that is logged in. The home folder is kept.
+- `passwd NAME` (as root) changes the password of any account.
 
 ## Limits
 
