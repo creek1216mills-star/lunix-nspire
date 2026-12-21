@@ -1,0 +1,7 @@
+*.o
+*.elf
+*.tns
+*.zehn
+lunix_host_tests
+lunix_host_tests.exe
+lunix.fs

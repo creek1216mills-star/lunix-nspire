@@ -1,5 +1,50 @@
 # Changelog
 
+## 4.0 "Steel Tux" (2026-12-21)
+
+Native remake: Lunix is now a compiled TI-Nspire program (Ndless, C99 +
+ARM assembly) in `native/`, not a Lua file. The Lua edition 3.0 "Big Tux"
+(`lunix.lua`) stays in the repository.
+
+### Added
+- **Native platform layer** (`native/src/plat_ndless.c`): RGB565
+  framebuffer through `lcd_init`/`lcd_blit`, keypad keys via
+  `isKeyPressed`, touchpad pointer via `touchpad_scan`, 150 MHz CPU speed,
+  real calculator file storage (`lunix.fs` via `get_documents_dir()`).
+- **ARM assembly** (`native/asm/fast.S`): `lx_memcpy` (8-word ldm/stm
+  blocks), `lx_memset16` (16-byte pixel fill stores), `lx_strlen`.
+- **Real file system**: in-RAM tree with real persistence to `lunix.fs`,
+  CRC32-checked image, 160 KB per file, 96 nodes, automatic fresh format
+  when the saved image is damaged.
+- **Native GUI**: POST screen, boot log, desktop wallpaper and icons,
+  window manager (focus, close boxes, touchpad or keypad), status panel.
+- **Apps**: Terminal (lsh 4.0), Files, Editor, Calculator (integer),
+  Snake (real-time), About/Settings (dark/light theme, quick boot, save).
+- **Shell commands**: 40+ words, including `sha256sum`, `crc32sum`,
+  `base64`, `hexdump`, `grep`, `sort`, `uniq`, `head`, `tail`, `wc`,
+  `cp`, `mv`, `rm -r`, `df`, `ps`, `neofetch`, `tux`, `about`, `edit`,
+  `snake`, `calc`, `files`, `save`, `reboot`, `poweroff`, plus `>` `>>`
+  redirection, `;` chains, quoting and command history.
+- **SHA-256, CRC32, Base64, own mini snprintf** (`native/src/sha.c`),
+  5x7 bitmap font (`native/src/font.c`).
+- **PC host test build** (`native/src/plat_host.c`, `native/src/fast_c.c`,
+  `native/tests/host_tests.c`): 75 checks, all pass.
+
+### Build status
+- PC host tests: 75 passed, 0 failed.
+- All C files compile cleanly for ARM926EJ-S with clang (zig cc),
+  including the Ndless platform layer against the real Ndless SDK
+  headers; `asm/fast.S` assembles for ARM926EJ-S.
+- Not done: final Ndless link (`nspire-ld`) and `.tns` packaging
+  (no Ndless SDK host tools here), and no run on calculator hardware or
+  emulator. No prebuilt `.tns` is attached to this release.
+
+### Changed
+- Version strings for this release: `Lunix 4.0 "Steel Tux"`,
+  `4.0.0-lunix`, lsh 4.0. New version name at every release.
+- Repository layout: new `native/` folder (sources, Makefile, tests,
+  README). `lunix.lua` remains the Lua 3.0 edition.
+
 ## 3.0 "Big Tux" (2026-12-21)
 
 ### Added

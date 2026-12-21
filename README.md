@@ -1,6 +1,26 @@
-# Lunix 3.0 "Big Tux"
+# Lunix 4.0 "Steel Tux"
 
-A tiny Unix-like Linux distro for the TI-Nspire, written in **one Lua file**.
+A tiny Unix-like Linux distro for the TI-Nspire.
+
+Lunix 4.0 is the **native edition**: a compiled C99 + ARM assembly program
+for Ndless (`native/`), with its own RGB565 framebuffer GUI, keypad and
+touchpad input, and a real calculator file disk (`lunix.fs`, CRC32-checked).
+Windows: Terminal, Files, Editor, Calculator, Snake, About. Shell commands:
+40+ (`sha256sum`, `crc32sum`, `base64`, `hexdump`, `grep`, `sort`, `cp`,
+`mv`, `rm -r`, `df`, `ps`, `neofetch`, redirects, chains, history).
+
+- Native sources, build and test notes: [`native/README.md`](native/README.md)
+- Build: `cd native && make` with the Ndless SDK (`nspire-gcc`, `nspire-as`,
+  `nspire-ld`, `genzehn`, `make-prg`) -> `lunix.tns`
+- Host tests: `cd native && make test HOST_CC=gcc` (75 checks)
+- Status: host tests pass; all C files and `fast.S` compile/assemble for
+  ARM926EJ-S; final Ndless link, `.tns` packaging and on-device run are
+  still to do (no Ndless SDK or calculator here). No prebuilt `.tns` yet.
+
+## Lua edition: Lunix 3.0 "Big Tux"
+
+The original one-file Lua edition stays here: `lunix.lua` is a tiny
+Unix-like Linux distro for the TI-Nspire, written in **one Lua file**.
 
 Lunix turns a TI-Nspire CX (or CX II / computer software) into a small
 desktop computer: it starts with a BIOS POST and a bootloader, boots a
