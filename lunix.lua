@@ -1,5 +1,5 @@
 --[[
-  Lunix 1.4 "Real Boy" - a Unix-like Linux distro in one TI-Nspire Lua file.
+  Lunix 2.0 "Real Boy" - a Unix-like Linux distro in one TI-Nspire Lua file.
 
   Run: paste into TI-Nspire Script Editor (or computer software), save the
   document (.tns), then send it to the calculator.
@@ -7,20 +7,27 @@
   Login accounts:  user / user    root / root
   The desktop has overlapping windows, a taskbar, a start menu, a login
   screen, a root filesystem with permissions, and a shell with pipes,
-  redirection, scripts, tab completion, and about 80 commands.
-  Apps: Files, Editor, Calculator, Terminal, Paint, Monitor, Logs, Settings.
+  redirection, scripts, tab completion, and 87 commands.
+  Shell: ; | && || lists, pipes, redirection, $VAR and $?, ~ and * ? globs.
+  Apps: Files, Editor, Calculator, Terminal, Paint, Snake, Monitor, Logs,
+  Settings (9 apps, 3 x 3 desktop grid).
   Tools and formats follow real Unix/Linux projects: Linux /proc files and
   dmesg style, sysvinit /etc/inittab, GNU coreutils and util-linux commands
   (seq tr cut tac nl printf hexdump rev md5sum sha256sum cksum base64 expr),
   RFC 6234 SHA-256, RFC 1321 MD5, RFC 4648 base64, POSIX cksum, and
   Windows cmd.exe style aliases (ver cls dir type copy del md rd).
   Maximize (or double-click the title bar) makes a window fullscreen.
+  Drag a window to the top edge for fullscreen, or to the left / right
+  edge to tile it to half of the screen (like Windows Aero Snap).
   The panel has a shutdown button (power icon, right end).
+  Themes: mint, ocean, amber, violet.  Wallpapers: aurora, sunset, grid.
+  Change them in Settings > Theme & wallpaper, or with 'theme' and
+  'wallpaper' in the shell; they are saved in /etc/lde.conf.
   User accounts: 'adduser NAME' and 'deluser NAME' (root), 'passwd', 'su'.
   Settings and 'setres' change the resolution (auto, or custom WxH from
   250x185 to 476x316) and scale it to fit the real window.
   Disk image saves to TI variables lnosc, lnos1..lnos40 (max ~240 KB).
-  RAM file system budget: 64 MB.  Version 1.4 "Real Boy".
+  RAM file system budget: 64 MB.  Version 2.0 "Real Boy".
 ]]
 
 local RAM_LIMIT  = 64 * 1024 * 1024
@@ -37,9 +44,9 @@ local RES_MIN_W, RES_MIN_H = 250, 185
 local RES_MAX_W, RES_MAX_H = 476, 316
 local PW, PH = 318, 212        -- real window size from the host
 local W, H = 318, 212          -- logical resolution
-local V = { w = 318, h = 212, custom = false, loaded = false }
+local V = { w = 318, h = 212, custom = false, loaded = false, theme = "mint", wp = "aurora" }
 local VS = { s = 1, ox = 0, oy = 0 }
-local applyResolution, resolutionLabel -- forward, set below
+local applyResolution, resolutionLabel, saveLdeConf, applyTheme, applyWallpaper, redraw -- forward, set below
 
 local function clampRes(w, h)
   w = floor(tonumber(w) or 0)
@@ -59,9 +66,48 @@ local C = {
   white = {250, 252, 254}, black = {6, 8, 12},
   accent = {72, 200, 150}, accent2 = {36, 128, 96},
   title = {40, 52, 72}, titleOn = {34, 104, 92},
-  sel = {38, 78, 70}, ok = {96, 214, 150}, warn = {246, 184, 82},
+  sel = {38, 78, 70},   ok = {96, 214, 150}, warn = {246, 184, 82},
   danger = {240, 100, 100},
 }
+
+-- Themes and wallpapers (stored in /etc/lde.conf: theme=..., wallpaper=...)
+local THEMES = {
+  mint = { accent = {72, 200, 150}, accent2 = {36, 128, 96}, titleOn = {34, 104, 92}, sel = {38, 78, 70}, ok = {96, 214, 150},
+           wall1 = {22, 52, 72}, wall2 = {8, 16, 28} },
+  ocean = { accent = {86, 156, 255}, accent2 = {40, 92, 170}, titleOn = {34, 74, 124}, sel = {36, 60, 92}, ok = {110, 190, 250},
+            wall1 = {18, 42, 80}, wall2 = {6, 12, 26} },
+  amber = { accent = {246, 176, 72}, accent2 = {150, 96, 30}, titleOn = {110, 74, 30}, sel = {84, 62, 32}, ok = {246, 200, 110},
+            wall1 = {64, 42, 26}, wall2 = {18, 10, 8} },
+  violet = { accent = {170, 124, 250}, accent2 = {92, 62, 160}, titleOn = {70, 52, 118}, sel = {58, 46, 96}, ok = {190, 150, 250},
+             wall1 = {42, 28, 74}, wall2 = {10, 8, 22} },
+}
+local THEME_ORDER = { "mint", "ocean", "amber", "violet" }
+local WALLPAPERS = { aurora = true, sunset = true, grid = true }
+local WALL_ORDER = { "aurora", "sunset", "grid" }
+
+applyTheme = function(name, silent)
+  local t = THEMES[name]
+  if not t then return nil, "unknown theme '" .. tostring(name) .. "' (use: mint ocean amber violet)" end
+  V.theme = name
+  C.accent, C.accent2, C.titleOn, C.sel, C.ok = t.accent, t.accent2, t.titleOn, t.sel, t.ok
+  C.wall1, C.wall2 = t.wall1, t.wall2
+  if not silent then
+    saveLdeConf()
+    redraw()
+  end
+  return true
+end
+
+applyWallpaper = function(name, silent)
+  if not WALLPAPERS[name] then return nil, "unknown wallpaper '" .. tostring(name) .. "' (use: aurora sunset grid)" end
+  V.wp = name
+  if not silent then
+    saveLdeConf()
+    redraw()
+  end
+  return true
+end
+
 
 --//////// Graphics helpers ////////
 
@@ -281,7 +327,7 @@ end
 --//////// Kernel state ////////
 
 local K = {
-  version = "1.4.0-lunix",
+  version = "2.0.0-lunix",
   hostname = "nspire",
   session = { user = "root", uid = 0, home = "/root" },
   procs = {},
@@ -1032,10 +1078,33 @@ local function defcmd(name, desc, usage, fn, pkg)
 end
 
 local function expandLine(line, env)
-  line = string.gsub(line, "%$%?", env.__status or "0")
-  line = string.gsub(line, "%${([%a_][%w_]*)}", function(k) return env[k] or "" end)
-  line = string.gsub(line, "%$([%a_][%w_]*)", function(k) return env[k] or "" end)
-  return line
+  -- expand $VAR, ${VAR}, $? outside single quotes (double quotes allow it)
+  local out, i, n, q = {}, 1, #line, nil
+  while i <= n do
+    local ch = string.sub(line, i, i)
+    if ch == "$" and q ~= "'" then
+      local nx = string.sub(line, i + 1, i + 1)
+      if nx == "?" then
+        out[#out + 1] = env.__status or "0"; i = i + 2
+      elseif nx == "{" then
+        local name = string.match(line, "^%{([%a_][%w_]*)%}", i + 1)
+        if name then out[#out + 1] = env[name] or ""; i = i + 3 + #name
+        else out[#out + 1] = ch; i = i + 1 end
+      else
+        local name = string.match(line, "^([%a_][%w_]*)", i + 1)
+        if name then out[#out + 1] = env[name] or ""; i = i + 1 + #name
+        else out[#out + 1] = ch; i = i + 1 end
+      end
+    elseif q then
+      if ch == q then q = nil end
+      out[#out + 1] = ch; i = i + 1
+    elseif ch == '"' or ch == "'" then
+      q = ch; out[#out + 1] = ch; i = i + 1
+    else
+      out[#out + 1] = ch; i = i + 1
+    end
+  end
+  return table.concat(out)
 end
 
 local function splitTop(s, sep)
@@ -1060,9 +1129,9 @@ local function splitTop(s, sep)
 end
 
 local function tokenize(s)
-  local toks, buf, i, n = {}, nil, 1, #s
+  local toks, qt, buf, bq, i, n = {}, {}, nil, false, 1, #s
   local function push()
-    if buf ~= nil then toks[#toks + 1] = buf; buf = nil end
+    if buf ~= nil then toks[#toks + 1] = buf; qt[#qt + 1] = bq; buf = nil; bq = false end
   end
   while i <= n do
     local ch = string.sub(s, i, i)
@@ -1076,12 +1145,13 @@ local function tokenize(s)
       end
       i = i + 1
       buf = (buf or "") .. table.concat(b)
+      bq = true
     elseif ch == ">" then
       push()
-      if string.sub(s, i + 1, i + 1) == ">" then toks[#toks + 1] = ">>"; i = i + 2
-      else toks[#toks + 1] = ">"; i = i + 1 end
+      if string.sub(s, i + 1, i + 1) == ">" then toks[#toks + 1] = ">>"; qt[#qt + 1] = true; i = i + 2
+      else toks[#toks + 1] = ">"; qt[#qt + 1] = true; i = i + 1 end
     elseif ch == "<" then
-      push(); toks[#toks + 1] = "<"; i = i + 1
+      push(); toks[#toks + 1] = "<"; qt[#qt + 1] = true; i = i + 1
     else
       local j = i
       while j <= n do
@@ -1094,7 +1164,7 @@ local function tokenize(s)
     end
   end
   push()
-  return toks
+  return toks, qt
 end
 
 local function runCmdTokens(toks, stdin, ctx)
@@ -1117,9 +1187,50 @@ local function runCmdTokens(toks, stdin, ctx)
   return out or "", sig
 end
 
+-- POSIX shell style helpers: ~ expansion and * ? globbing (like ash/bash)
+local function tildePath(t, ctx)
+  local home = (ctx and ctx.env and ctx.env.HOME) or ""
+  if home ~= "" and (t == "~" or string.sub(t, 1, 2) == "~/") then
+    return home .. string.sub(t, 2)
+  end
+  return t
+end
+
+local function globToLua(pat)
+  local out = {}
+  for i = 1, #pat do
+    local ch = string.sub(pat, i, i)
+    if ch == "*" then out[#out + 1] = "[^/]*"
+    elseif ch == "?" then out[#out + 1] = "[^/]"
+    elseif string.find("^$()%.[]+-", ch, 1, true) then out[#out + 1] = "%" .. ch
+    else out[#out + 1] = ch end
+  end
+  return "^" .. table.concat(out) .. "$"
+end
+
+local function globExpand(tok, ctx)
+  local dirPart, basePart = string.match(tok, "^(.*/)([^/]*)$")
+  if not dirPart then dirPart, basePart = "", tok end
+  local dir = resolve(ctx.cwd, dirPart ~= "" and dirPart or ".")
+  local list = fs.children(dir)
+  if not list then return { tok } end
+  local luaPat = globToLua(basePart)
+  local dot = string.sub(basePart, 1, 1) == "."
+  local matches = {}
+  for i = 1, #list do
+    local e = list[i]
+    if (dot or string.sub(e.name, 1, 1) ~= ".") and string.find(e.name, luaPat) then
+      matches[#matches + 1] = dirPart .. e.name
+    end
+  end
+  if #matches == 0 then return { tok } end
+  table.sort(matches)
+  return matches
+end
+
 local function runSegment(seg, stdin, ctx)
-  local toks = tokenize(seg)
-  local ctoks, inFile, outFile, append, bad = {}, nil, nil, false, false
+  local toks, tq = tokenize(seg)
+  local ctoks, cq, inFile, outFile, append, bad = {}, {}, nil, nil, false, false
   local i = 1
   while i <= #toks do
     local t = toks[i]
@@ -1130,11 +1241,28 @@ local function runSegment(seg, stdin, ctx)
       if toks[i + 1] == nil then bad = true break end
       inFile = toks[i + 1]; i = i + 2
     else
-      ctoks[#ctoks + 1] = t; i = i + 1
+      ctoks[#ctoks + 1] = t; cq[#cq + 1] = tq[i]; i = i + 1
     end
   end
   if bad then return "sh: syntax error: missing redirection target\n" end
   if #ctoks == 0 then return "" end
+  if inFile then inFile = tildePath(inFile, ctx) end
+  if outFile then outFile = tildePath(outFile, ctx) end
+  local expanded = { ctoks[1] }
+  for k = 2, #ctoks do
+    if cq[k] then
+      expanded[#expanded + 1] = ctoks[k]
+    else
+      local t = tildePath(ctoks[k], ctx)
+      if string.find(t, "[%*%?]") then
+        local ms = globExpand(t, ctx)
+        for mi = 1, #ms do expanded[#expanded + 1] = ms[mi] end
+      else
+        expanded[#expanded + 1] = t
+      end
+    end
+  end
+  ctoks = expanded
   if inFile then
     local d, err = fs.read(resolve(ctx.cwd, inFile))
     if d == nil then return "sh: " .. inFile .. ": " .. fsErr(err) .. "\n" end
@@ -1152,23 +1280,64 @@ local function runSegment(seg, stdin, ctx)
   return out
 end
 
+-- Command lists with ; && || (POSIX shell / ash rules). Each item keeps
+-- the connector that follows it.
+local function splitLogic(line)
+  local items, buf, q = {}, {}, nil
+  local i, n = 1, #line
+  local function flush(op)
+    local text = trim(table.concat(buf))
+    if text ~= "" then items[#items + 1] = { cmd = text, op = op } end
+    buf = {}
+  end
+  while i <= n do
+    local ch = string.sub(line, i, i)
+    if q then
+      buf[#buf + 1] = ch
+      if ch == q then q = nil end
+      i = i + 1
+    elseif ch == '"' or ch == "'" then
+      q = ch; buf[#buf + 1] = ch; i = i + 1
+    elseif ch == "#" and (#buf == 0 or buf[#buf] == " " or buf[#buf] == "\t") then
+      break
+    elseif ch == ";" then
+      flush(";"); i = i + 1
+    elseif ch == "&" and string.sub(line, i + 1, i + 1) == "&" then
+      flush("&&"); i = i + 2
+    elseif ch == "|" and string.sub(line, i + 1, i + 1) == "|" then
+      flush("||"); i = i + 2
+    else
+      buf[#buf + 1] = ch; i = i + 1
+    end
+  end
+  flush(";")
+  return items
+end
+
 local function runLine(st, raw)
   local line = trim(raw)
   if line == "" or string.sub(line, 1, 1) == "#" then return end
-  line = expandLine(line, st.env)
-  local cmds = splitTop(line, ";")
-  for ci = 1, #cmds do
-    local cl = trim(cmds[ci])
-    if cl ~= "" then
-      local segs = splitTop(cl, "|")
-      local input = ""
-      for si = 1, #segs do
-        local out, sig = runSegment(segs[si], input, st)
-        if sig then return sig end
-        input = out or ""
+  local items = splitLogic(line)
+  local prevOp = ";"
+  for i = 1, #items do
+    local it = items[i]
+    local st0 = st.status or "0"
+    local cond = (prevOp == ";") or (prevOp == "&&" and st0 == "0") or (prevOp == "||" and st0 ~= "0")
+    if cond then
+      local cl = trim(expandLine(it.cmd, st.env))
+      if cl ~= "" then
+        local segs = splitTop(cl, "|")
+        local input = ""
+        for si = 1, #segs do
+          local out, sig = runSegment(segs[si], input, st)
+          if sig then return sig end
+          input = out or ""
+        end
+        if trim(input) ~= "" then pushLines(st, input) end
       end
-      if trim(input) ~= "" then pushLines(st, input) end
+      st.env.__status = st.status or "0"
     end
+    prevOp = it.op
   end
   return nil
 end
@@ -2233,6 +2402,139 @@ defcmd("hexdump", "display file contents in hex and ASCII", "hexdump [-C] [file]
   return outOrEmpty(res)
 end)
 
+defcmd("sed", "stream editor: substitute text on lines", "sed [-n] 's/PAT/REP/[g]' [file...]", function(args, stdin, ctx)
+  local quiet, script, files = false, nil, {}
+  for i = 1, #args do
+    local a = args[i]
+    if a == "-n" then quiet = true
+    elseif script == nil then script = a
+    else files[#files + 1] = a end
+  end
+  if not script then return "sed: no script given (use s/old/new/[g])\n" end
+  local delim = string.sub(script, 2, 2)
+  if string.sub(script, 1, 1) ~= "s" or delim == "" then
+    return "sed: unsupported command (only s/old/new/[g] is supported)\n"
+  end
+  local rest = string.sub(script, 3)
+  local p1 = string.find(rest, delim, 1, true)
+  if not p1 then return "sed: bad substitution\n" end
+  local p2 = string.find(rest, delim, p1 + 1, true)
+  if not p2 then return "sed: bad substitution\n" end
+  local pat = string.sub(rest, 1, p1 - 1)
+  local rep = string.sub(rest, p1 + 1, p2 - 1)
+  local flags = string.sub(rest, p2 + 1)
+  if pat == "" then return "sed: no previous regular expression\n" end
+  rep = string.gsub(rep, "%%", "%%%%")
+  rep = string.gsub(rep, "&", "%%0")
+  local all = string.find(flags, "g", 1, true) ~= nil
+  local only = string.find(flags, "p", 1, true) ~= nil
+  local sources = {}
+  if #files == 0 then sources[1] = { data = stdin or "" }
+  else
+    for i = 1, #files do
+      local d, err = fs.read(resolve(ctx.cwd, files[i]))
+      if d == nil then sources[#sources + 1] = { name = files[i], err = err } else sources[#sources + 1] = { data = d } end
+    end
+  end
+  local res = {}
+  for si = 1, #sources do
+    local sc = sources[si]
+    if sc.err then
+      res[#res + 1] = "sed: can't read " .. sc.name .. ": " .. fsErr(sc.err)
+    else
+      local lines = splitLines(sc.data)
+      for li = 1, #lines do
+        local ok, new, cnt
+        if all then ok, new, cnt = pcall(string.gsub, lines[li], pat, rep)
+        else ok, new, cnt = pcall(string.gsub, lines[li], pat, rep, 1) end
+        if not ok then return "sed: bad pattern: " .. tostring(new) .. "\n" end
+        if quiet then
+          if only and cnt > 0 then res[#res + 1] = new end
+        else
+          res[#res + 1] = new
+        end
+      end
+    end
+  end
+  return outOrEmpty(res)
+end)
+
+defcmd("man", "show the manual page of a command", "man [cmd]", function(args, stdin, ctx)
+  local name = args[1]
+  if not name then return "What manual page do you want?\nFor example, try 'man ls'.\n" end
+  local d = SH.cmds[name]
+  if not d or (d.pkg and not SH.installed[name]) then return "No manual entry for " .. name .. "\n" end
+  local head = string.upper(name) .. "(1)"
+  local mid = "Lunix " .. K.version .. " manual"
+  local pad = 46 - #head - #mid
+  if pad < 2 then pad = 2 end
+  return table.concat({
+    head .. string.rep(" ", pad) .. mid,
+    "",
+    "NAME",
+    "       " .. name .. " - " .. d.desc,
+    "",
+    "SYNOPSIS",
+    "       " .. d.usage,
+    "",
+    "DESCRIPTION",
+    "       " .. d.desc,
+    "",
+    "SEE ALSO",
+    "       help(1), which(1), type(1)",
+    "",
+  }, "\n")
+end)
+
+local function fileTypeOf(path)
+  local n = FS.nodes[path]
+  if not n then return nil end
+  if n.d then return "directory" end
+  local d = fs.read(path)
+  if d == nil then return "regular file" end
+  if #d == 0 then return "empty" end
+  if string.sub(d, 1, 7) == "LPAINT1" then return "Lunix Paint image data, 50 x 25" end
+  if string.sub(d, 1, 5) == "LFS2\n" then return "Lunix disk image (LFS2 serialized file system)" end
+  if string.sub(d, 1, 2) == "#!" then return "POSIX shell script, ASCII text executable" end
+  if string.sub(d, 1, 4) == string.char(137) .. "PNG" then return "PNG image data" end
+  if string.sub(d, 1, 4) == "GIF8" then return "GIF image data" end
+  if string.sub(d, 1, 2) == string.char(255, 216) then return "JPEG image data" end
+  local lim = #d
+  if lim > 512 then lim = 512 end
+  for i = 1, lim do
+    local b = string.byte(d, i)
+    if b == 0 or (b < 9) or (b > 13 and b < 32 and b ~= 27) then return "data" end
+  end
+  if string.find(d, "\r", 1, true) and not string.find(d, "\n", 1, true) then return "ASCII text, with CR line terminators" end
+  return "ASCII text"
+end
+
+defcmd("file", "find the type of a file", "file path...", function(args, stdin, ctx)
+  if #args == 0 then return "file: missing file operand\n" end
+  local res = {}
+  for i = 1, #args do
+    local full = resolve(ctx.cwd, args[i])
+    local t = fileTypeOf(full)
+    if not t then res[#res + 1] = args[i] .. ": cannot open (No such file or directory)"
+    else res[#res + 1] = args[i] .. ": " .. t end
+  end
+  return outOrEmpty(res)
+end)
+
+defcmd("theme", "show or set the desktop theme", "theme [mint|ocean|amber|violet]", function(args, stdin, ctx)
+  if not args[1] then return "theme: " .. (V.theme or "mint") .. "  (themes: mint ocean amber violet)\n" end
+  local ok, err = applyTheme(string.lower(args[1]))
+  if not ok then return "theme: " .. tostring(err) .. "\n" end
+  return "theme: " .. V.theme .. "\n"
+end)
+
+defcmd("wallpaper", "show or set the desktop wallpaper", "wallpaper [aurora|sunset|grid]", function(args, stdin, ctx)
+  if not args[1] then return "wallpaper: " .. (V.wp or "aurora") .. "  (wallpapers: aurora sunset grid)\n" end
+  local ok, err = applyWallpaper(string.lower(args[1]))
+  if not ok then return "wallpaper: " .. tostring(err) .. "\n" end
+  return "wallpaper: " .. V.wp .. "\n"
+end)
+
 defcmd("true", "do nothing, successfully", "true", function(args, stdin, ctx)
   return ""
 end)
@@ -2824,11 +3126,11 @@ defcmd("neofetch", "show system info with logo", "neofetch", function(args, stdi
     "   ___",
     "  /   \\     " .. ctx.user .. "@" .. K.hostname,
     " | o o |    ---------------",
-    " |  ^  |    OS: Lunix 1.4 (Real Boy)",
+    " |  ^  |    OS: Lunix 2.0 (Real Boy)",
     " | \\_/ |    Kernel: " .. K.version,
     "  \\___/     Uptime: " .. fmtClock(uptimeSec()),
-    "  /|_|\\     Shell: lsh 1.4",
-    "            Desktop: LDE 1.4",
+    "  /|_|\\     Shell: lsh 2.0",
+    "            Desktop: LDE 2.0",
     "            Memory: " .. kb .. " KB / 64 MB",
   }
   return table.concat(lines, "\n") .. "\n"
@@ -3001,7 +3303,7 @@ end)
 --//////// Default file system image ////////
 
 local README = table.concat({
-  "Welcome to Lunix 1.4 (Real Boy) - a Unix-like Linux distro for TI-Nspire.",
+  "Welcome to Lunix 2.0 (Real Boy) - a Unix-like Linux distro for TI-Nspire.",
   "",
   "Accounts:  user / user     root / root",
   "",
@@ -3042,10 +3344,10 @@ fsFormat = function()
     FS.nodes[path] = { d = false, data = data, mode = mode or M644, uid = uid, gid = uid }
     FS.used = FS.used + #data
   end
-  put("/etc/os-release", "NAME=\"Lunix\"\nVERSION=\"1.4 (Real Boy)\"\nID=lunix\nPRETTY_NAME=\"Lunix 1.4\"\n")
+  put("/etc/os-release", "NAME=\"Lunix\"\nVERSION=\"2.0 (Real Boy)\"\nID=lunix\nPRETTY_NAME=\"Lunix 2.0\"\n")
   put("/etc/hostname", "nspire\n")
-  put("/etc/issue", "Lunix 1.4 (Real Boy)  nspire tty1\n")
-  put("/etc/motd", "Welcome to Lunix 1.4 (Real Boy)!\n\n * Docs: /usr/share/doc/readme.txt\n * Type 'help' for shell commands\n")
+  put("/etc/issue", "Lunix 2.0 (Real Boy)  nspire tty1\n")
+  put("/etc/motd", "Welcome to Lunix 2.0 (Real Boy)!\n\n * Docs: /usr/share/doc/readme.txt\n * Type 'help' for shell commands\n")
   put("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:Lunix User:/home/user:/bin/sh\n")
   put("/etc/shadow", "root:" .. hashPw("root") .. "\nuser:" .. hashPw("user") .. "\n", M600)
   put("/etc/group", "root:x:0:\nuser:x:1000:\n")
@@ -3055,7 +3357,7 @@ fsFormat = function()
   put("/etc/shells", "/bin/sh\n")
   put("/etc/inittab", "# /etc/inittab - init(8) table (sysvinit format)\n::sysinit:/bin/mount -a\n::sysinit:/sbin/udevd --daemon\n::sysinit:/sbin/syslogd -n\ntty1::respawn:/bin/login\n::ctrlaltdel:/sbin/reboot\n::shutdown:/bin/umount -a -r\n")
   put("/etc/nsswitch.conf", "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n")
-  put("/etc/lde.conf", "resolution=auto\n")
+  put("/etc/lde.conf", "resolution=auto\ntheme=mint\nwallpaper=aurora\n")
   put("/var/lib/pkg/list", "")
   put("/var/log/messages", "")
   put("/proc/version", "", M444)
@@ -3673,7 +3975,7 @@ defApp({
       input = "", hist = {}, hpos = 1, lines = {}, ask = nil, status = "0",
     }
     st.env.__status = "0"
-    pushLines(st, fs.read("/etc/motd") or "Lunix 1.4")
+    pushLines(st, fs.read("/etc/motd") or "Lunix 2.0")
     pushLines(st, "Shell: type 'help' for commands.")
     return st
   end,
@@ -3932,6 +4234,142 @@ defApp({
   end,
 })
 
+--//////// Snake app ////////
+
+local SNAKE_W, SNAKE_H = 20, 12
+
+local function snakeFood(st)
+  local taken = {}
+  for i = 1, #st.cells do taken[st.cells[i].y * 100 + st.cells[i].x] = true end
+  local free = {}
+  for y = 1, SNAKE_H do
+    for x = 1, SNAKE_W do
+      if not taken[y * 100 + x] then free[#free + 1] = { x = x, y = y } end
+    end
+  end
+  if #free == 0 then return nil end
+  return free[math.random(1, #free)]
+end
+
+local function snakeNew()
+  local st = { cells = {}, dir = { x = 1, y = 0 }, queue = {}, food = nil,
+    score = 0, best = 0, alive = true, paused = true, acc = 0, speed = 220 }
+  local cx, cy = floor(SNAKE_W / 2) - 2, floor(SNAKE_H / 2)
+  for i = 0, 2 do st.cells[#st.cells + 1] = { x = cx - i, y = cy } end
+  st.food = snakeFood(st)
+  return st
+end
+
+local function snakeStep(st)
+  if #st.queue > 0 then st.dir = table.remove(st.queue, 1) end
+  local head = st.cells[1]
+  local nx, ny = head.x + st.dir.x, head.y + st.dir.y
+  local function die()
+    st.alive = false
+    st.paused = true
+    if st.score > st.best then st.best = st.score end
+  end
+  if nx < 1 or nx > SNAKE_W or ny < 1 or ny > SNAKE_H then die() return end
+  local eat = st.food and nx == st.food.x and ny == st.food.y
+  local limit = eat and #st.cells or #st.cells - 1
+  for i = 1, limit do
+    if st.cells[i].x == nx and st.cells[i].y == ny then die() return end
+  end
+  table.insert(st.cells, 1, { x = nx, y = ny })
+  if eat then
+    st.score = st.score + 10
+    st.food = snakeFood(st)
+    st.speed = math.max(95, st.speed - 7)
+  else
+    table.remove(st.cells)
+  end
+end
+
+defApp({
+  id = "snake", name = "Snake", w = 236, h = 176, minW = 170, minH = 120,
+  new = function() return snakeNew() end,
+  key = function(st, ev, a)
+    if ev == "arrow" then
+      local d
+      if a == "up" then d = { x = 0, y = -1 }
+      elseif a == "down" then d = { x = 0, y = 1 }
+      elseif a == "left" then d = { x = -1, y = 0 }
+      elseif a == "right" then d = { x = 1, y = 0 } end
+      if d and st.alive then
+        local last = st.dir
+        if #st.queue > 0 then last = st.queue[#st.queue] end
+        if (d.x ~= last.x or d.y ~= last.y) and (d.x ~= -last.x or d.y ~= -last.y) then
+          if #st.queue < 2 then st.queue[#st.queue + 1] = d end
+        end
+        st.paused = false
+      end
+    elseif ev == "char" then
+      if a == " " then
+        if st.alive then st.paused = not st.paused end
+      elseif a == "r" or a == "R" then
+        local best = st.best
+        local ns = snakeNew()
+        ns.best = best
+        for k, v in pairs(ns) do st[k] = v end
+      end
+    elseif ev == "esc" then
+      return "close"
+    end
+  end,
+  tick = function(st, dt)
+    if not st.alive or st.paused then return false end
+    st.acc = st.acc + dt
+    local moved = false
+    while st.alive and not st.paused and st.acc >= st.speed do
+      st.acc = st.acc - st.speed
+      snakeStep(st)
+      moved = true
+    end
+    if st.acc > 200 then st.acc = 0 end
+    return moved
+  end,
+  mouse = function(st, ev, cx, cy, x, y, w, h)
+    if ev ~= "down" then return end
+    if st.alive then st.paused = not st.paused end
+  end,
+  draw = function(gc, st, x, y, w, h)
+    fill(gc, {10, 16, 18}, x, y, w, h)
+    text(gc, C.white, "Snake", x + 6, y + 4, "b", 10)
+    textRight(gc, C.text, "Score " .. st.score .. "   Best " .. st.best, x + w - 6, y + 5, "r", 8)
+    local cell = floor((w - 8) / SNAKE_W)
+    local ch = floor((h - 34) / SNAKE_H)
+    if ch < cell then cell = ch end
+    if cell < 4 then cell = 4 end
+    local gw, gh = SNAKE_W * cell, SNAKE_H * cell
+    local gx = x + floor((w - gw) / 2)
+    local gy = y + 20 + floor((h - 34 - gh) / 2)
+    fill(gc, {14, 24, 24}, gx - 2, gy - 2, gw + 4, gh + 4)
+    frame(gc, C.edge, gx - 2, gy - 2, gw + 4, gh + 4)
+    for row = 0, SNAKE_H - 1, 2 do
+      for col = floor(row / 2) % 2, SNAKE_W - 1, 2 do
+        fill(gc, {17, 30, 30}, gx + col * cell, gy + row * cell, cell, cell)
+      end
+    end
+    if st.food then
+      fill(gc, {236, 84, 84}, gx + (st.food.x - 1) * cell + 1, gy + (st.food.y - 1) * cell + 1, cell - 2, cell - 2)
+    end
+    for i = #st.cells, 1, -1 do
+      local c = st.cells[i]
+      local col = C.accent
+      if i == 1 then col = C.white end
+      fill(gc, col, gx + (c.x - 1) * cell + 1, gy + (c.y - 1) * cell + 1, cell - 2, cell - 2)
+    end
+    local fy = y + h - 11
+    if not st.alive then
+      textCenter(gc, C.danger, "Game over!  R = new game", x + w / 2, fy, "b", 9)
+    elseif st.paused then
+      textCenter(gc, C.warn, "SPACE = start  arrows = turn  R = reset", x + w / 2, fy, "b", 8)
+    else
+      text(gc, C.dim, "arrows = turn  SPACE = pause  R = reset", x + 6, fy, "r", 8)
+    end
+  end,
+})
+
 --//////// Monitor app ////////
 
 defApp({
@@ -4100,11 +4538,26 @@ defApp({
 
 --//////// Settings app ////////
 
-local SET_ROWS = { "Save disk image", "Change resolution", "Format disk", "Log out", "Reboot", "Power off" }
-local SET_KEYS = { "S", "R", "F", "", "", "" }
+local SET_ROWS = { "Save disk image", "Change resolution", "Theme & wallpaper", "Format disk", "Log out", "Reboot", "Power off" }
+local SET_KEYS = { "S", "R", "A", "F", "", "", "" }
 
 local function setRowRect(i, w)
-  return 8, 80 + (i - 1) * 14, w - 16, 13
+  return 8, 74 + (i - 1) * 13, w - 16, 12
+end
+
+local function setSubGeom(w, h)
+  local items = {}
+  local y0 = 80
+  local bx, bw = 10, floor(w / 2) - 14
+  for i = 1, #THEME_ORDER do
+    items[#items + 1] = { kind = "theme", name = THEME_ORDER[i], x = bx, y = y0 + (i - 1) * 15, w = bw, h = 13 }
+  end
+  local wx = floor(w / 2) + 4
+  local ww = w - wx - 10
+  for i = 1, #WALL_ORDER do
+    items[#items + 1] = { kind = "wall", name = WALL_ORDER[i], x = wx, y = y0 + (i - 1) * 15, w = ww, h = 13 }
+  end
+  return items
 end
 
 local function settingsDoResolution(st, text)
@@ -4131,7 +4584,10 @@ local function settingsFormat(st)
   end
   fsFormat()
   SH.loadPkgs()
-  applyResolution(nil)
+  applyResolution(nil, nil, true)
+  applyTheme("mint", true)
+  applyWallpaper("aurora", true)
+  saveLdeConf()
   local ok, err = fsSave()
   st.msg = ok and "disk formatted" or tostring(err)
 end
@@ -4144,20 +4600,33 @@ local function settingsAct(st, i)
     st.prompt = { text = V.w .. "x" .. V.h }
     st.msg = ""
   elseif i == 3 then
-    if FS.uid ~= 0 then st.msg = "need root (su root in Terminal)" else st.confirm = true end
+    st.sub = true
+    st.msg = ""
   elseif i == 4 then
-    return { action = "logout" }
+    if FS.uid ~= 0 then st.msg = "need root (su root in Terminal)" else st.confirm = true end
   elseif i == 5 then
-    return { action = "reboot" }
+    return { action = "logout" }
   elseif i == 6 then
+    return { action = "reboot" }
+  elseif i == 7 then
     return { action = "poweroff" }
   end
 end
 
+local function settingsPick(st, kind, name)
+  if kind == "theme" then
+    applyTheme(name)
+    st.msg = "theme: " .. name
+  else
+    applyWallpaper(name)
+    st.msg = "wallpaper: " .. name
+  end
+end
+
 defApp({
-  id = "settings", name = "Settings", w = 252, h = 176, minW = 200, minH = 150,
+  id = "settings", name = "Settings", w = 252, h = 176, minW = 200, minH = 176,
   new = function()
-    return { confirm = false, msg = "", prompt = nil }
+    return { confirm = false, msg = "", prompt = nil, sub = false }
   end,
   key = function(st, ev, a)
     if st.prompt then
@@ -4184,6 +4653,28 @@ defApp({
       end
       return
     end
+    if st.sub then
+      if ev == "esc" then
+        st.sub = false
+      elseif ev == "char" then
+        local c = string.lower(a)
+        local function cycle(order, cur)
+          local idx = 1
+          for i = 1, #order do if order[i] == cur then idx = i end end
+          idx = idx + 1
+          if idx > #order then idx = 1 end
+          return order[idx]
+        end
+        if c == "t" then settingsPick(st, "theme", cycle(THEME_ORDER, V.theme))
+        elseif c == "w" then settingsPick(st, "wall", cycle(WALL_ORDER, V.wp))
+        else
+          local n = tonumber(c)
+          if n and n >= 1 and n <= #THEME_ORDER then settingsPick(st, "theme", THEME_ORDER[n])
+          elseif n and n >= 5 and n < 5 + #WALL_ORDER then settingsPick(st, "wall", WALL_ORDER[n - 4]) end
+        end
+      end
+      return
+    end
     if ev == "char" then
       local c = string.lower(a)
       if c == "s" then
@@ -4191,8 +4682,10 @@ defApp({
       elseif c == "r" then
         st.prompt = { text = V.w .. "x" .. V.h }
         st.msg = ""
-      elseif c == "f" then
+      elseif c == "a" then
         settingsAct(st, 3)
+      elseif c == "f" then
+        settingsAct(st, 4)
       end
     elseif ev == "esc" then
       return "close"
@@ -4214,6 +4707,17 @@ defApp({
       end
       return
     end
+    if st.sub then
+      local items = setSubGeom(w, h)
+      for i = 1, #items do
+        local it = items[i]
+        if cx >= it.x and cx <= it.x + it.w and cy >= it.y and cy <= it.y + it.h then
+          settingsPick(st, it.kind, it.name)
+          return
+        end
+      end
+      return
+    end
     for i = 1, #SET_ROWS do
       local bx, by, bw, bh = setRowRect(i, w)
       if cx >= bx and cx <= bx + bw and cy >= by and cy <= by + bh then
@@ -4223,7 +4727,7 @@ defApp({
   end,
   draw = function(gc, st, x, y, w, h)
     fill(gc, C.panel, x, y, w, h)
-    text(gc, C.white, "Lunix 1.4 (Real Boy)", x + 10, y + 3, "b", 11)
+    text(gc, C.white, "Lunix 2.0 (Real Boy)", x + 10, y + 3, "b", 11)
     local files, dirs, nproc = 0, 0, 0
     for _, n in pairs(FS.nodes) do
       if n.d then dirs = dirs + 1 else files = files + 1 end
@@ -4231,7 +4735,7 @@ defApp({
     for _ in pairs(K.procs) do nproc = nproc + 1 end
     local nusers = #userRows()
     local lines = {
-      "Kernel " .. K.version .. "  Lua " .. _VERSION .. "  LDE 1.4",
+      "Kernel " .. K.version .. "  Lua " .. _VERSION .. "  LDE 2.0",
       K.session.user .. "@" .. K.hostname .. " (" .. (FS.uid == 0 and "root" or "user") .. ")  mem " .. string.format("%.0f", luaMemKB()) .. " KB",
       "Disk " .. sizeStr(FS.used) .. " / " .. sizeStr(FS.limit) .. "  " .. files .. " files  " .. dirs .. " dirs",
       "Image " .. sizeStr(FS.persisted) .. " / " .. sizeStr(MAX_CHUNKS * DISK_CHUNK) .. "  ps " .. nproc .. "  users " .. nusers,
@@ -4241,20 +4745,23 @@ defApp({
     for i = 1, #lines do
       local col = C.text
       if i == 5 then col = C.accent end
-      text(gc, col, fitText(gc, lines[i], w - 20, "r", 8), x + 10, y + 16 + (i - 1) * 10, "r", 8)
+      text(gc, col, fitText(gc, lines[i], w - 20, "r", 8), x + 10, y + 15 + (i - 1) * 10, "r", 8)
     end
     for i = 1, #SET_ROWS do
       local bx, by, bw, bh = setRowRect(i, w)
       fill(gc, C.panel2, x + bx, y + by, bw, bh)
       frame(gc, C.edge, x + bx, y + by, bw, bh)
       local col = C.text
-      if i == 3 then col = C.warn end
+      if i == 4 then col = C.warn end
       text(gc, col, SET_ROWS[i], x + bx + 6, y + by + 2, "r", 8)
-      if i == 2 then
-        textRight(gc, C.dim, V.w .. "x" .. V.h, x + bx + bw - 20, y + by + 3, "r", 8)
+      local extra = ""
+      if i == 2 then extra = V.w .. "x" .. V.h
+      elseif i == 3 then extra = V.theme .. " / " .. V.wp end
+      if extra ~= "" then
+        textRight(gc, C.dim, " " .. extra, x + bx + bw - (SET_KEYS[i] ~= "" and 20 or 6), y + by + 2, "r", 8)
       end
       if SET_KEYS[i] ~= "" then
-        textRight(gc, C.dim, SET_KEYS[i], x + bx + bw - 6, y + by + 3, "r", 8)
+        textRight(gc, C.dim, SET_KEYS[i], x + bx + bw - 6, y + by + 2, "r", 8)
       end
     end
     local m = st.msg
@@ -4262,8 +4769,8 @@ defApp({
     local fy = y + h - 11
     if m ~= "" then
       text(gc, C.ok, fitText(gc, m, w - 12, "r", 8), x + 8, fy, "r", 8)
-    else
-      text(gc, C.dim, "S save  R resolution  F format", x + 8, fy, "r", 8)
+    elseif not st.sub then
+      text(gc, C.dim, "S save  R resolution  A theme/wallpaper  F format", x + 8, fy, "r", 8)
     end
     if st.prompt then
       local p = st.prompt
@@ -4282,6 +4789,25 @@ defApp({
       fill(gc, C.panel2, x + 62, y + h - 20, 48, 13)
       frame(gc, C.edge, x + 62, y + h - 20, 48, 13)
       textCenter(gc, C.text, "No", x + 86, y + h - 18, "b", 9)
+    elseif st.sub then
+      fill(gc, C.bg2, x + 4, y + 62, w - 8, 100)
+      frame(gc, C.accent, x + 4, y + 62, w - 8, 100)
+      text(gc, C.white, "Theme", x + 12, y + 67, "b", 8)
+      text(gc, C.dim, "1-4 T", x + floor(w / 2) - 14, y + 68, "r", 7)
+      text(gc, C.white, "Wallpaper", x + floor(w / 2) + 6, y + 67, "b", 8)
+      text(gc, C.dim, "5-7 W", x + w - 12, y + 68, "r", 7)
+      local items = setSubGeom(w, h)
+      for i = 1, #items do
+        local it = items[i]
+        local cur = (it.kind == "theme" and V.theme == it.name) or (it.kind == "wall" and V.wp == it.name)
+        fill(gc, cur and C.sel or C.panel2, x + it.x, y + it.y, it.w, it.h)
+        frame(gc, cur and C.accent or C.edge, x + it.x, y + it.y, it.w, it.h)
+        local col = C.text
+        if it.kind == "theme" then col = THEMES[it.name].accent end
+        fill(gc, it.kind == "theme" and THEMES[it.name].accent or (cur and C.accent or C.dim), x + it.x + 4, y + it.y + 4, 4, 4)
+        text(gc, cur and C.white or col, it.name, x + it.x + 12, y + it.y + 2, cur and "b" or "r", 8)
+      end
+      text(gc, C.dim, "click or keys: 1-4 theme, 5-7 wallpaper, ESC back", x + 8, y + 150, "r", 7)
     end
   end,
 })
@@ -4297,16 +4823,18 @@ local G = {
   drawErr = nil,
 }
 
-local function redraw()
+redraw = function()
   platform.window:invalidate()
 end
 
---//////// Resolution management ////////
+--//////// Settings management (resolution, theme, wallpaper) ////////
 
-local function saveResolutionCfg()
+saveLdeConf = function()
   local old = FS.uid
   FS.uid = 0
-  fs.write("/etc/lde.conf", "resolution=" .. (V.custom and (V.w .. "x" .. V.h) or "auto") .. "\n")
+  fs.write("/etc/lde.conf", "resolution=" .. (V.custom and (V.w .. "x" .. V.h) or "auto") .. "\n"
+    .. "theme=" .. (V.theme or "mint") .. "\n"
+    .. "wallpaper=" .. (V.wp or "aurora") .. "\n")
   FS.uid = old
   fsSave()
 end
@@ -4346,6 +4874,10 @@ local function loadResolutionCfg()
       V.custom = true
     end
   end
+  local th = string.match(txt, "theme=([%w]+)")
+  local wp = string.match(txt, "wallpaper=([%w]+)")
+  applyTheme(THEMES[th] and th or "mint", true)
+  applyWallpaper(WALLPAPERS[wp] and wp or "aurora", true)
   updateView()
 end
 
@@ -4364,12 +4896,12 @@ local function clampWindows()
   end
 end
 
-applyResolution = function(w, h)
+applyResolution = function(w, h, nosave)
   if w == nil or w == "auto" then
     V.custom = false
     V.loaded = true
     updateView()
-    saveResolutionCfg()
+    if not nosave then saveLdeConf() end
   else
     w = tonumber(w)
     h = tonumber(h)
@@ -4381,7 +4913,7 @@ applyResolution = function(w, h)
     V.custom = true
     V.loaded = true
     updateView()
-    saveResolutionCfg()
+    if not nosave then saveLdeConf() end
   end
   clampWindows()
   redraw()
@@ -4421,31 +4953,100 @@ local function iconRect(i)
   return col * cw + 2, 4 + row * ch, cw - 4, ch - 2
 end
 
+local function mixCol(a, b, t)
+  return {
+    floor(a[1] + (b[1] - a[1]) * t),
+    floor(a[2] + (b[2] - a[2]) * t),
+    floor(a[3] + (b[3] - a[3]) * t),
+  }
+end
+
 local function drawWallpaper(gc)
   local areaH = H - PB
-  local bands = 14
+  local wp = V.wp or "aurora"
+  local bands = 16
+  if wp == "sunset" then
+    local top, mid, low = {46, 26, 82}, {214, 104, 86}, {250, 180, 104}
+    for i = 0, bands - 1 do
+      local t = i / (bands - 1)
+      local col
+      if t < 0.6 then col = mixCol(top, mid, t / 0.6) else col = mixCol(mid, low, (t - 0.6) / 0.4) end
+      local y0, y1 = floor(i * areaH / bands), floor((i + 1) * areaH / bands)
+      fill(gc, col, 0, y0, W, y1 - y0 + 1)
+    end
+    for i = 1, 12 do
+      local sx = (i * 97 + 23) % W
+      local sy = (i * 29 + 5) % floor(areaH * 0.4)
+      fill(gc, {250, 236, 208}, sx, sy, 1, 1)
+    end
+    local hz = floor(areaH * 0.62)
+    local sx0 = floor(W * 0.62)
+    arcFill(gc, {255, 214, 132}, sx0 - 22, hz - 52, 44, 44)
+    fill(gc, {26, 16, 40}, 0, hz, W, areaH - hz)
+    arcFill(gc, {26, 16, 40}, -60, hz - 22, floor(W * 0.7), 60)
+    arcFill(gc, {20, 12, 34}, floor(W * 0.45), hz - 12, floor(W * 0.75), 56)
+    for i = 0, 4 do
+      local ry = hz + 8 + i * 7
+      fill(gc, {214, 120, 90}, sx0 - 18, ry, 36, 1)
+    end
+    textRight(gc, {250, 226, 190}, "Lunix 2.0", W - 8, areaH - 14, "b", 8)
+    return
+  elseif wp == "grid" then
+    local top, low = {10, 8, 26}, {34, 14, 48}
+    for i = 0, bands - 1 do
+      local t = i / (bands - 1)
+      local y0, y1 = floor(i * areaH / bands), floor((i + 1) * areaH / bands)
+      fill(gc, mixCol(top, low, t), 0, y0, W, y1 - y0 + 1)
+    end
+    for i = 1, 26 do
+      local sx = (i * 73 + 17) % W
+      local sy = (i * 41 + 7) % floor(areaH * 0.45)
+      local bright = 120 + (i * 13) % 80
+      fill(gc, {bright, bright, bright + 20}, sx, sy, 1, 1)
+    end
+    local hz = floor(areaH * 0.52)
+    local cx = floor(W / 2)
+    local sun = C.accent
+    arcFill(gc, {244, 120, 190}, cx - 30, hz - 54, 60, 54)
+    for i = 0, 3 do
+      fill(gc, {34, 14, 48}, cx - 32, hz - 32 + i * 8, 64, 3)
+    end
+    fill(gc, sun, 0, hz, W, 1)
+    for i = 0, 5 do
+      local mx = i * floor(W / 5) - 20
+      local mh = 14 + (i * 23) % 26
+      fill(gc, {18, 10, 34}, mx, hz - mh, 34, mh)
+      fill(gc, {18, 10, 34}, mx + 8, hz - mh - 6, 18, 8)
+    end
+    fill(gc, {12, 8, 26}, 0, hz + 1, W, areaH - hz)
+    local yv, step = hz + 1, 5
+    while yv < areaH do
+      line(gc, sun, 0, yv, W, yv)
+      yv = yv + step
+      step = step + 2
+    end
+    for k = -10, 10 do
+      line(gc, {140, 60, 150}, cx + k * 10, hz + 1, cx + k * 52, areaH)
+    end
+    textRight(gc, {230, 180, 240}, "Lunix 2.0", W - 8, areaH - 14, "b", 8)
+    return
+  end
+  -- default: aurora night sky with stars and a crescent moon
   for i = 0, bands - 1 do
     local t = i / (bands - 1)
-    local col = {
-      floor(C.wall1[1] + (C.wall2[1] - C.wall1[1]) * t),
-      floor(C.wall1[2] + (C.wall2[2] - C.wall1[2]) * t),
-      floor(C.wall1[3] + (C.wall2[3] - C.wall1[3]) * t),
-    }
-    local y0 = floor(i * areaH / bands)
-    local y1 = floor((i + 1) * areaH / bands)
-    fill(gc, col, 0, y0, W, y1 - y0 + 1)
+    local y0, y1 = floor(i * areaH / bands), floor((i + 1) * areaH / bands)
+    fill(gc, mixCol(C.wall1, C.wall2, t), 0, y0, W, y1 - y0 + 1)
   end
-  for i = 1, 30 do
+  for i = 1, 34 do
     local sx = (i * 73 + 17) % W
     local sy = (i * 41 + 7) % (areaH - 12)
     local bright = 70 + (i * 13) % 60
     fill(gc, {bright, bright + 10, bright + 24}, sx, sy, 1, 1)
   end
-  -- crescent moon
   local mx, my = W - 58, 30
   arcFill(gc, {200, 214, 226}, mx - 20, my - 20, 40, 40)
-  arcFill(gc, {34, 76, 100}, mx - 10, my - 24, 38, 38)
-  textRight(gc, {150, 186, 196}, "Lunix 1.4", W - 8, areaH - 14, "b", 8)
+  arcFill(gc, mixCol(C.wall1, C.wall2, 30 / areaH), mx - 10, my - 24, 38, 38)
+  textRight(gc, mixCol(C.accent, C.white, 0.35), "Lunix 2.0", W - 8, areaH - 14, "b", 8)
 end
 
 local function drawIcon(gc, id, x, y)
@@ -4500,6 +5101,16 @@ local function drawIcon(gc, id, x, y)
     fill(gc, {235, 90, 90}, x + 9, y + 13, 14, 1)
     fill(gc, {120, 132, 158}, x + 9, y + 17, 10, 1)
     fill(gc, {120, 132, 158}, x + 9, y + 21, 12, 1)
+  elseif id == "snake" then
+    fill(gc, {14, 24, 24}, x + 2, y + 3, 28, 26)
+    frame(gc, {90, 102, 128}, x + 2, y + 3, 28, 26)
+    fill(gc, {72, 200, 150}, x + 6, y + 14, 5, 5)
+    fill(gc, {72, 200, 150}, x + 11, y + 14, 5, 5)
+    fill(gc, {72, 200, 150}, x + 16, y + 14, 5, 5)
+    fill(gc, {72, 200, 150}, x + 16, y + 9, 5, 5)
+    fill(gc, {250, 252, 254}, x + 16, y + 9, 5, 5)
+    fill(gc, {236, 84, 84}, x + 23, y + 21, 5, 5)
+    fill(gc, {72, 200, 150}, x + 6, y + 19, 5, 5)
   elseif id == "settings" then
     for i = 0, 2 do
       local yy = y + 9 + i * 8
@@ -4614,7 +5225,7 @@ local function drawMenu(gc)
   fill(gc, C.panel, mx, my, mw, mh)
   frame(gc, C.accent, mx, my, mw, mh)
   fill(gc, C.accent2, mx + 1, my + 1, mw - 2, 13)
-  text(gc, C.white, "Lunix 1.4", mx + 6, my + 3, "b", 8)
+  text(gc, C.white, "Lunix 2.0", mx + 6, my + 3, "b", 8)
   textRight(gc, C.white, K.session.user, mx + mw - 6, my + 3, "r", 8)
   local sel = 0
   for i = 1, #items do if not items[i].sep then sel = sel + 1; if sel == G.menuSel then items[i].sel = true end end end
@@ -4634,7 +5245,7 @@ local function drawMenu(gc)
 end
 
 local BOOT_LINES = {
-  "[    0.000000] Lunix version 1.4.0-lunix (builder@nspire) #1",
+  "[    0.000000] Lunix version 2.0.0-lunix (builder@nspire) #1",
   "[    0.000000] Command line: root=/dev/ram0 rw quiet",
   "[    0.004000] TI-Nspire Lua virtual machine ready",
   "[    0.006000] RAM disk: 64 MB, 6000-byte save chunks",
@@ -4649,7 +5260,7 @@ local BOOT_LINES = {
   "[    0.071000] init[1]: loading userland from /etc",
   "[    0.080000] init: tty1::respawn:/bin/login",
   "",
-  "Lunix 1.4 (Real Boy)  nspire tty1",
+  "Lunix 2.0 (Real Boy)  nspire tty1",
 }
 
 local function drawBoot(gc)
@@ -4688,7 +5299,7 @@ local function drawLogin(gc)
   fill(gc, C.panel, px, py, pw, ph)
   frame(gc, C.accent, px, py, pw, ph)
   fill(gc, C.accent2, px + 1, py + 1, pw - 2, 16)
-  text(gc, C.white, "Lunix 1.4 (Real Boy)", px + 8, py + 4, "b", 9)
+  text(gc, C.white, "Lunix 2.0 (Real Boy)", px + 8, py + 4, "b", 9)
   textRight(gc, C.white, "tty1", px + pw - 8, py + 5, "r", 8)
   local lg = G.login
   text(gc, C.text, "login:", px + 10, py + 38, "r", 9)
@@ -4743,7 +5354,7 @@ end
 
 local function drawShutdown(gc)
   fill(gc, C.black, 0, 0, W, H)
-  textCenter(gc, C.accent, "Lunix 1.4", W / 2, 62, "b", 16)
+  textCenter(gc, C.accent, "Lunix 2.0", W / 2, 62, "b", 16)
   textCenter(gc, C.white, "System halted.", W / 2, 92, "b", 11)
   textCenter(gc, C.dim, "It is now safe to turn off your calculator.", W / 2, 112, "r", 8)
   textCenter(gc, C.dim, "Press ENTER to start again.", W / 2, 130, "r", 8)
@@ -5345,6 +5956,7 @@ local function mouseMove(x, y)
       if nx > W - 40 then nx = W - 40 end
       if ny < 0 then ny = 0 end
       if ny > H - PB - TH - 12 then ny = H - PB - TH - 12 end
+      if nx ~= win.x or ny ~= win.y then d.moved = true end
       win.x, win.y = nx, ny
     else
       local nw = d.ow + (x - d.sx)
@@ -5372,7 +5984,22 @@ end
 
 local function mouseUp(x, y)
   if G.drag then
+    local d = G.drag
     G.drag = nil
+    local win = d.win
+    if d.mode == "move" and d.moved then
+      -- Aero style snap (Windows): top edge = fullscreen, left/right = half tile
+      if y <= 1 then
+        if not win.max then wmToggleMax(win) end
+      elseif x <= 1 then
+        win.max = false
+        win.x, win.y, win.w, win.h = 0, 0, floor(W / 2), H - PB - TH
+      elseif x >= W - 1 then
+        local hw = floor(W / 2)
+        win.max = false
+        win.x, win.y, win.w, win.h = W - hw, 0, hw, H - PB - TH
+      end
+    end
     redraw()
     return
   end
@@ -5450,9 +6077,19 @@ function on.timer()
     return
   end
   if G.mode == "desktop" then
+    local ticked = false
+    for i = 1, #G.windows do
+      local win = G.windows[i]
+      if win.def.tick and not win.min then
+        local ok, ch = pcall(win.def.tick, win.st, 100)
+        if ok and ch then ticked = true end
+      end
+    end
     local sec = uptimeSec()
     if sec ~= G.shownSec then
       G.shownSec = sec
+      redraw()
+    elseif ticked then
       redraw()
     end
   end

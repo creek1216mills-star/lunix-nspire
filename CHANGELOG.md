@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.0 "Real Boy" (2026-12-21)
+
+### Added
+- **Themes** (mint, ocean, amber, violet) and **wallpapers** (aurora,
+  sunset, grid). Pick them in Settings > Theme & wallpaper (key `A`,
+  click or keys `1`-`4`, `5`-`7`, `T`, `W`) or in the shell with `theme`
+  and `wallpaper`. They are saved in `/etc/lde.conf` and kept on reload.
+- **Snake** game app (9 apps in a 3 x 3 icon grid). Arrows turn, `SPACE`
+  starts / pauses, `R` resets, score and best are shown. Apps can now
+  have a `tick` function called from `on.timer`.
+- **Aero style snap**: drop a dragged window on the top edge for
+  fullscreen, or the left / right edge to tile it to half of the screen.
+- Shell: `&&` and `||` command lists, `*` / `?` globbing, `~` home
+  expansion, comments with `#`, and `$?` updated after every command.
+- New commands: `sed` (basic `s/old/new/[g]`, `-n`, `p`), `man` (manual
+  pages), `file` (file type by magic bytes), `theme`, `wallpaper`.
+- 7 Settings rows: Save disk image, Change resolution, Theme & wallpaper,
+  Format disk, Log out, Reboot, Power off.
+
+### Fixed
+- `#` starts a comment only at a word boundary (`echo a#b` keeps `#b`).
+- Quoted text is not expanded: `echo '*.txt'` and `echo '$HOME'` keep the
+  literal text (double quotes still expand variables).
+- Globs of folders print no trailing slash (`echo /home/*` -> `/home/user`).
+- Settings cannot be made too short for its 7 rows.
+- Snake keeps fractional step time (the speed-up per food works) and
+  ignores repeated same-direction key presses.
+
+### Changed
+- Settings window layout adjusted for the new rows and appearance panel.
+- Version strings now read `Lunix 2.0 "Real Boy"` and `2.0.0-lunix`.
+
 ## 1.4 "Real Boy" (2026-12-21)
 
 ### Added

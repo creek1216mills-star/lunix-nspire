@@ -1,4 +1,4 @@
-# Lunix 1.4 "Real Boy"
+# Lunix 2.0 "Real Boy"
 
 A tiny Unix-like Linux distro for the TI-Nspire, written in **one Lua file**.
 
@@ -8,7 +8,7 @@ desktop session, and gives you a root filesystem, a shell, and a window
 manager, all inside a single TI-Nspire Lua document.
 
 ```
-lunix.lua        1 file, about 175 KB, ASCII only, Lua 5.1 compatible
+lunix.lua        1 file, about 200 KB, ASCII only, Lua 5.1 compatible
 RAM disk         64 MB file system budget
 Saved image      up to ~240 KB in TI variables lnosc, lnos1..lnos40
 UI               318 x 212 window (TI-Nspire page), mouse or touchpad
@@ -30,31 +30,40 @@ UI               318 x 212 window (TI-Nspire page), mouse or touchpad
   `poweroff`, `halt`, `shutdown`, `logout`.
 
 ### Shell (`lsh`)
-- Pipes `|`, redirection `>` `>>` `<`, command lists `;`, comments `#`.
+- Pipes `|`, redirection `>` `>>` `<`, comments `#`.
+- Command lists with `;`, `&&` and `||` (POSIX / ash rules: `false || echo hi`).
+- Globs: `*` and `?` expand against the current folder (`cat *.txt`).
+- Tilde: `~` and `~/path` mean `$HOME`.
 - Variables: `$USER`, `$HOME`, `$?`, `export`, `unset`, `env`, `set`.
+  `$?` works after each command of a list (`false; echo $?` prints 1).
+  Quoted text is kept: `'$HOME'` and `'*.txt'` are not expanded.
 - Shell scripts: `sh hello.sh` (a demo script is in `/home/user`).
 - Tab completion for command names and file paths.
 - Command history with the up/down arrows.
-- About 80 commands:
+- 87 commands:
 
   `adduser base64 cat cd chmod chown cksum clear cls copy cp cut date del
-  deluser df dir dmesg du echo edit env exit export expr false find free
-  grep halt head help hexdump history hostname id kill logout ls md md5sum
-  mkdir mount mv neofetch nl passwd pkg poweroff printf ps pwd rd reboot
-  rev rm rmdir seq set setres sha256sum sh shutdown sort stat su tac tail
-  touch tr tree true type uname uniq unset uptime ver wc which who whoami`
+  deluser df dir dmesg du echo edit env exit export expr false file find
+  free grep halt head help hexdump history hostname id kill logout ls man
+  md md5sum mkdir mount mv neofetch nl passwd pkg poweroff printf ps pwd
+  rd reboot rev rm rmdir sed seq set setres sha256sum sh shutdown sort stat
+  su tac tail theme touch tr tree true type uname uniq unset uptime ver
+  wallpaper wc which who whoami`
 
 - Package manager: `pkg install cowsay`, `pkg install fortune`
   (run `su root` first).
 - `neofetch` prints the penguin and system info.
 
-### Desktop (LDE 1.4)
+### Desktop (LDE 2.0)
 - **Window manager**: overlapping windows, focus, drag the title bar to
   move, drag the bottom-right corner to resize, minimize / maximize / close
   buttons, double-click a title bar to maximize.
 - **Fullscreen**: the maximize button (or a double click on the title bar)
   makes the window fill the whole screen. The panel is hidden while a
   window is fullscreen. Click the button again to go back.
+- **Snap (like Windows Aero Snap)**: drag a window by its title bar and
+  drop it on the top edge to make it fullscreen, or on the left / right
+  edge to tile it to half of the screen.
 - **Shutdown button**: the power icon at the right end of the panel, next
   to the uptime clock. A click opens a small box with **Shut down** and
   **Cancel**. `ENTER` or `Y` shuts down; `ESC` or `N` cancels.
@@ -68,13 +77,36 @@ UI               318 x 212 window (TI-Nspire page), mouse or touchpad
   - **Calculator** - expression evaluator (`sqrt sin cos tan ln log pi ans ...`).
   - **Terminal** - the `lsh` shell.
   - **Paint** - draw with the mouse, 50 x 25 grid, 6 colours, save/load.
+  - **Snake** - the classic game. Arrows turn, `SPACE` starts / pauses,
+    `R` resets. It shows score and best; walls and the tail are deadly.
+    The game ticks from `on.timer`, so it keeps running while other windows
+    are open.
   - **Monitor** - process list, memory bar, `k` kills the selected process,
     `r` refreshes.
   - **Logs** - kernel log viewer, scroll with arrows or mouse, `g` jumps to
     the top, `s` saves the log to `~/dmesg.log`.
   - **Settings** - system info (kernel, user, memory, disk, image, screen,
-    window, uptime, processes), save disk image, change resolution, format
-    disk (root only), log out, reboot, power off.
+    window, uptime, processes), save disk image, change resolution, theme
+    and wallpaper picker, format disk (root only), log out, reboot, power
+    off.
+
+### Themes and wallpapers
+Open **Settings > Theme & wallpaper** (key `A`), or use the Terminal:
+
+```
+theme            show the current theme
+theme ocean      set a theme: mint, ocean, amber, violet
+wallpaper        show the current wallpaper
+wallpaper sunset set a wallpaper: aurora, sunset, grid
+```
+
+A theme changes the accent colours, the selection colour and the sky
+colours of the aurora wallpaper. The wallpaper can also be **aurora**
+(night sky, stars, crescent moon), **sunset** (warm sky, sun, hills) or
+**grid** (retro neon grid with mountains). Both are stored in
+`/etc/lde.conf` (`theme=...`, `wallpaper=...`) and are kept after reboot
+and in the saved disk image. In Settings, click an item or press `1`-`4`
+for a theme, `5`-`7` for a wallpaper, `T` / `W` to cycle, `ESC` to go back.
 
 ### Custom resolution
 TI-Lua cannot resize the host window, so Lunix uses a logical resolution
@@ -108,7 +140,9 @@ standards, and the algorithms are re-implemented in Lua from them:
   format, with `tty1::respawn:/bin/login`.
 - **GNU coreutils and BusyBox**: command names, options and output
   formats for `seq`, `tr`, `cut`, `tac`, `nl`, `printf`, `md5sum`,
-  `sha256sum`, `expr`, `true`, `false` (`md5sum` prints
+  `sha256sum`, `expr`, `true`, `false`, `sed` (basic `s/old/new/[g]`
+  with Lua patterns), `man` (manual page layout), `file` (type by magic
+  bytes like the BSD `file` database) (`md5sum` prints
   `<hex>  <name>`, `printf` handles `%05d`, `%x`, `\n`, `\t` and format
   reuse, `expr` sets the exit status).
 - **util-linux**: `rev` and `hexdump -C` (canonical hex + ASCII dump).
