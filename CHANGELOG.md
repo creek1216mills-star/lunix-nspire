@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.2 "Real Boy" (2026-12-21)
+
+### Added
+- Custom resolution: `Settings > Change resolution` (`R`) and the new
+  `setres [WxH|auto]` shell command. The logical screen (250x185 to
+  476x316) is scaled and centred in the real window. The setting is saved
+  in `/etc/lde.conf` and survives reboot and saved images.
+- **Monitor** app: process list, memory bar, `k` kill, `r` refresh.
+- **Logs** app: kernel log viewer with scroll, `g` top, `s` save to
+  `~/dmesg.log`.
+- More Settings listings: kernel and Lua version, user and memory, disk
+  usage and file counts, saved image size and process count, screen
+  resolution, window size and uptime.
+- Settings rows for Change resolution, Log out, Reboot and Power off
+  (click rows or use `S`, `R`, `F`).
+- Custom resolution prompt: type `WxH` or `auto`.
+
+### Changed
+- All drawing, text, icons, menus, windows and mouse input now go through
+  a scale and offset transform, so every app works at any resolution.
+- Desktop icons use 3 columns and fit up to 8 apps; the start menu is
+  adaptive when the page is short.
+- Paint picks its cell size from the window width, so it works in small
+  windows; minimum size is now 150 x 120.
+- Version strings now read `Lunix 1.2 "Real Boy"` and `1.2.0-lunix`.
+
 ## 1.1 "Real Boy" (2026-12-21)
 
 ### Added

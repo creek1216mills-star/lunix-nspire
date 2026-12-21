@@ -1,5 +1,5 @@
 --[[
-  Lunix 1.1 "Real Boy" - a Unix-like Linux distro in one TI-Nspire Lua file.
+  Lunix 1.2 "Real Boy" - a Unix-like Linux distro in one TI-Nspire Lua file.
 
   Run: paste into TI-Nspire Script Editor (or computer software), save the
   document (.tns), then send it to the calculator.
@@ -7,9 +7,12 @@
   Login accounts:  user / user    root / root
   The desktop has overlapping windows, a taskbar, a start menu, a login
   screen, a root filesystem with permissions, and a shell with pipes,
-  redirection, scripts, tab completion, and about 50 commands.
+  redirection, scripts, tab completion, and about 55 commands.
+  Apps: Files, Editor, Calculator, Terminal, Paint, Monitor, Logs, Settings.
+  Settings and 'setres' change the resolution (auto, or custom WxH from
+  250x185 to 476x316) and scale it to fit the real window.
   Disk image saves to TI variables lnosc, lnos1..lnos40 (max ~240 KB).
-  RAM file system budget: 64 MB.  Version 1.1 "Real Boy".
+  RAM file system budget: 64 MB.  Version 1.2 "Real Boy".
 ]]
 
 local RAM_LIMIT  = 64 * 1024 * 1024
@@ -17,8 +20,28 @@ local DISK_CHUNK = 6000
 local MAX_CHUNKS = 40
 
 local TH, PB = 15, 18          -- window title bar height, panel height
-local W, H = 318, 212
 local floor, ceil, abs = math.floor, math.ceil, math.abs
+
+-- Screen resolution.  W,H are the logical (layout) size.  The view layer
+-- maps logical pixels onto the real window with a scale factor, so a
+-- custom resolution like 424x282 fits inside the 318x212 host window.
+local RES_MIN_W, RES_MIN_H = 250, 185
+local RES_MAX_W, RES_MAX_H = 476, 316
+local PW, PH = 318, 212        -- real window size from the host
+local W, H = 318, 212          -- logical resolution
+local V = { w = 318, h = 212, custom = false, loaded = false }
+local VS = { s = 1, ox = 0, oy = 0 }
+local applyResolution, resolutionLabel -- forward, set below
+
+local function clampRes(w, h)
+  w = floor(tonumber(w) or 0)
+  h = floor(tonumber(h) or 0)
+  if w < RES_MIN_W then w = RES_MIN_W end
+  if w > RES_MAX_W then w = RES_MAX_W end
+  if h < RES_MIN_H then h = RES_MIN_H end
+  if h > RES_MAX_H then h = RES_MAX_H end
+  return w, h
+end
 
 local C = {
   bg1 = {18, 34, 52}, bg2 = {6, 12, 20},
@@ -36,65 +59,91 @@ local C = {
 
 local function rgb(gc, c) gc:setColorRGB(c[1], c[2], c[3]) end
 
+local function px(x) return VS.ox + x * VS.s end
+local function py(y) return VS.oy + y * VS.s end
+
+local function fontPx(size)
+  local fs = floor((size or 9) * VS.s + 0.5)
+  if fs < 6 then fs = 6 end
+  return fs
+end
+
 local function fill(gc, c, x, y, w, h)
   if w <= 0 or h <= 0 then return end
+  local x0, y0 = floor(px(x)), floor(py(y))
+  local x1, y1 = ceil(px(x + w)), ceil(py(y + h))
+  if x1 <= x0 then x1 = x0 + 1 end
+  if y1 <= y0 then y1 = y0 + 1 end
   rgb(gc, c)
-  gc:fillRect(floor(x), floor(y), floor(w), floor(h))
+  gc:fillRect(x0, y0, x1 - x0, y1 - y0)
 end
 
 local function frame(gc, c, x, y, w, h)
   if w < 0 or h < 0 then return end
+  local x0, y0 = floor(px(x)), floor(py(y))
+  local x1, y1 = floor(px(x + w)), floor(py(y + h))
+  if x1 < x0 then x1 = x0 end
+  if y1 < y0 then y1 = y0 end
   rgb(gc, c)
-  gc:drawRect(floor(x), floor(y), floor(w), floor(h))
+  gc:drawRect(x0, y0, x1 - x0, y1 - y0)
 end
 
 local function line(gc, c, x1, y1, x2, y2)
   rgb(gc, c)
-  gc:drawLine(floor(x1), floor(y1), floor(x2), floor(y2))
+  gc:drawLine(floor(px(x1)), floor(py(y1)), floor(px(x2)), floor(py(y2)))
+end
+
+local function arcFill(gc, c, x, y, w, h)
+  rgb(gc, c)
+  gc:fillArc(floor(px(x)), floor(py(y)), floor(w * VS.s), floor(h * VS.s), 0, 360)
 end
 
 local function setFont(gc, style, size)
-  gc:setFont("sansserif", style or "r", size or 9)
+  gc:setFont("sansserif", style or "r", fontPx(size))
+end
+
+local function strW(gc, s)
+  return gc:getStringWidth(s) / VS.s
 end
 
 local function text(gc, c, s, x, y, style, size)
   rgb(gc, c)
   setFont(gc, style, size)
-  gc:drawString(s, floor(x), floor(y), "top")
+  gc:drawString(s, floor(px(x)), floor(py(y)), "top")
 end
 
 local function textRight(gc, c, s, rightX, y, style, size)
   setFont(gc, style, size)
-  local tw = gc:getStringWidth(s)
+  local tw = strW(gc, s)
   rgb(gc, c)
-  gc:drawString(s, floor(rightX - tw), floor(y), "top")
+  gc:drawString(s, floor(px(rightX - tw)), floor(py(y)), "top")
 end
 
 local function textCenter(gc, c, s, cx, y, style, size)
   setFont(gc, style, size)
-  local tw = gc:getStringWidth(s)
+  local tw = strW(gc, s)
   rgb(gc, c)
-  gc:drawString(s, floor(cx - tw / 2), floor(y), "top")
+  gc:drawString(s, floor(px(cx - tw / 2)), floor(py(y)), "top")
 end
 
 local function fitText(gc, s, maxpx, style, size)
   setFont(gc, style, size)
-  if gc:getStringWidth(s) <= maxpx then return s end
+  if strW(gc, s) <= maxpx then return s end
   local n = #s
   while n > 1 do
     n = n - 1
-    if gc:getStringWidth(string.sub(s, 1, n) .. "..") <= maxpx then break end
+    if strW(gc, string.sub(s, 1, n) .. "..") <= maxpx then break end
   end
   return string.sub(s, 1, n) .. ".."
 end
 
 local function fitTail(gc, s, maxpx, style, size)
   setFont(gc, style, size)
-  if gc:getStringWidth(s) <= maxpx then return s end
+  if strW(gc, s) <= maxpx then return s end
   local n = 0
   while n < #s - 1 do
     n = n + 1
-    if gc:getStringWidth(".." .. string.sub(s, #s - n + 1)) > maxpx then
+    if strW(gc, ".." .. string.sub(s, #s - n + 1)) > maxpx then
       n = n - 1
       break
     end
@@ -224,7 +273,7 @@ end
 --//////// Kernel state ////////
 
 local K = {
-  version = "1.1.0-lunix",
+  version = "1.2.0-lunix",
   hostname = "nspire",
   session = { user = "root", uid = 0, home = "/root" },
   procs = {},
@@ -1837,11 +1886,11 @@ defcmd("neofetch", "show system info with logo", "neofetch", function(args, stdi
     "   ___",
     "  /   \\     " .. ctx.user .. "@" .. K.hostname,
     " | o o |    ---------------",
-    " |  ^  |    OS: Lunix 1.1 (Real Boy)",
+    " |  ^  |    OS: Lunix 1.2 (Real Boy)",
     " | \\_/ |    Kernel: " .. K.version,
     "  \\___/     Uptime: " .. fmtClock(uptimeSec()),
-    "  /|_|\\     Shell: lsh 1.1",
-    "            Desktop: LDE 1.1",
+    "  /|_|\\     Shell: lsh 1.2",
+    "            Desktop: LDE 1.2",
     "            Memory: " .. kb .. " KB / 64 MB",
   }
   return table.concat(lines, "\n") .. "\n"
@@ -1968,6 +2017,19 @@ defcmd("sh", "run a shell script", "sh script.sh", function(args, stdin, ctx)
   return ""
 end)
 
+defcmd("setres", "show or set the screen resolution", "setres [WxH|auto]", function(args, stdin, ctx)
+  if not args[1] then return "resolution: " .. resolutionLabel() .. "\n" end
+  if args[1] == "auto" or args[1] == "native" then
+    applyResolution(nil)
+    return "resolution: " .. resolutionLabel() .. "\n"
+  end
+  local w, h = string.match(args[1], "^(%d+)[xX%*](%d+)$")
+  if not w then return "setres: use WxH (for example 424x282) or auto\n" end
+  local ok, err = applyResolution(tonumber(w), tonumber(h))
+  if not ok then return "setres: " .. tostring(err) .. "\n" end
+  return "resolution: " .. resolutionLabel() .. "\n"
+end)
+
 defcmd("edit", "open a file in the Editor", "edit [file]", function(args, stdin, ctx)
   return "", { action = "launch", id = "editor", arg = args[1] }
 end)
@@ -2001,7 +2063,7 @@ end)
 --//////// Default file system image ////////
 
 local README = table.concat({
-  "Welcome to Lunix 1.1 (Real Boy) - a Unix-like Linux distro for TI-Nspire.",
+  "Welcome to Lunix 1.2 (Real Boy) - a Unix-like Linux distro for TI-Nspire.",
   "",
   "Accounts:  user / user     root / root",
   "",
@@ -2042,10 +2104,10 @@ fsFormat = function()
     FS.nodes[path] = { d = false, data = data, mode = mode or M644, uid = uid, gid = uid }
     FS.used = FS.used + #data
   end
-  put("/etc/os-release", "NAME=\"Lunix\"\nVERSION=\"1.1 (Real Boy)\"\nID=lunix\nPRETTY_NAME=\"Lunix 1.1\"\n")
+  put("/etc/os-release", "NAME=\"Lunix\"\nVERSION=\"1.2 (Real Boy)\"\nID=lunix\nPRETTY_NAME=\"Lunix 1.2\"\n")
   put("/etc/hostname", "nspire\n")
-  put("/etc/issue", "Lunix 1.1 (Real Boy)  nspire tty1\n")
-  put("/etc/motd", "Welcome to Lunix 1.1 (Real Boy)!\n\n * Docs: /usr/share/doc/readme.txt\n * Type 'help' for shell commands\n")
+  put("/etc/issue", "Lunix 1.2 (Real Boy)  nspire tty1\n")
+  put("/etc/motd", "Welcome to Lunix 1.2 (Real Boy)!\n\n * Docs: /usr/share/doc/readme.txt\n * Type 'help' for shell commands\n")
   put("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:Lunix User:/home/user:/bin/sh\n")
   put("/etc/shadow", "root:" .. hashPw("root") .. "\nuser:" .. hashPw("user") .. "\n", M600)
   put("/etc/group", "root:x:0:\nuser:x:1000:\n")
@@ -2053,6 +2115,7 @@ fsFormat = function()
   put("/etc/hosts", "127.0.0.1 localhost nspire\n")
   put("/etc/profile", "export PATH=/bin:/usr/bin\nexport HOME=/home/user\n")
   put("/etc/shells", "/bin/sh\n")
+  put("/etc/lde.conf", "resolution=auto\n")
   put("/var/lib/pkg/list", "")
   put("/var/log/messages", "")
   put("/proc/version", "", M444)
@@ -2668,7 +2731,7 @@ defApp({
       input = "", hist = {}, hpos = 1, lines = {}, ask = nil, status = "0",
     }
     st.env.__status = "0"
-    pushLines(st, fs.read("/etc/motd") or "Lunix 1.1")
+    pushLines(st, fs.read("/etc/motd") or "Lunix 1.2")
     pushLines(st, "Shell: type 'help' for commands.")
     return st
   end,
@@ -2782,14 +2845,23 @@ local function paintSet(st, r, c, v)
   st.grid[r] = string.sub(row, 1, c - 1) .. v .. string.sub(row, c + 1)
 end
 
+local function paintCell(w)
+  local cell = floor((w - 4) / P_COLS)
+  if cell > P_CELL then cell = P_CELL end
+  if cell < 2 then cell = 2 end
+  return cell
+end
+
 local function paintOrigin(w)
-  local x0 = floor((w - P_COLS * P_CELL) / 2)
+  local cell = paintCell(w)
+  local cw = P_COLS * cell
+  local x0 = floor((w - cw) / 2)
   if x0 < 2 then x0 = 2 end
-  return x0, 15
+  return x0, 15, cell
 end
 
 defApp({
-  id = "paint", name = "Paint", w = 310, h = 174, minW = 304, minH = 170,
+  id = "paint", name = "Paint", w = 310, h = 174, minW = 150, minH = 120,
   new = function()
     local st = { cx = 25, cy = 13, color = 1, msg = "", path = (K.session.home or "/home/user") .. "/art.txt" }
     paintBlank(st)
@@ -2854,7 +2926,7 @@ defApp({
     end
   end,
   mouse = function(st, ev, cx, cy, x, y, w, h)
-    local x0, y0 = paintOrigin(w)
+    local x0, y0, cell = paintOrigin(w)
     if ev == "down" and cy >= 2 and cy <= 14 then
       for i = 1, #P_PAL do
         if cx >= x0 + (i - 1) * 16 and cx < x0 + (i - 1) * 16 + 13 then
@@ -2865,8 +2937,8 @@ defApp({
       end
     end
     if ev == "down" or ev == "move" then
-      local c = floor((cx - x0) / P_CELL) + 1
-      local r = floor((cy - y0) / P_CELL) + 1
+      local c = floor((cx - x0) / cell) + 1
+      local r = floor((cy - y0) / cell) + 1
       if c >= 1 and c <= P_COLS and r >= 1 and r <= P_ROWS then
         paintSet(st, r, c, tostring(st.color))
         st.cx = c
@@ -2878,36 +2950,38 @@ defApp({
   end,
   draw = function(gc, st, x, y, w, h)
     fill(gc, C.panel, x, y, w, h)
-    local x0, y0 = paintOrigin(w)
-    x0 = x + x0
-    y0 = y + y0
+    local lo, ly, cell = paintOrigin(w)
+    local x0 = x + lo
+    local y0 = y + ly
+    local cw, chh = P_COLS * cell, P_ROWS * cell
     for i = 1, #P_PAL do
       local sx = x0 + (i - 1) * 16
       fill(gc, P_PAL[i], sx, y + 2, 12, 12)
       if i == st.color then frame(gc, C.white, sx - 1, y + 1, 14, 14) end
     end
     text(gc, C.dim, "C colour", x0 + #P_PAL * 16 + 4, y + 4, "r", 8)
-    fill(gc, {244, 246, 250}, x0, y0, P_COLS * P_CELL, P_ROWS * P_CELL)
+    fill(gc, {244, 246, 250}, x0, y0, cw, chh)
     for r = 1, P_ROWS do
       local row = st.grid[r]
-      local yy = y0 + (r - 1) * P_CELL
+      local yy = y0 + (r - 1) * cell
       for c = 1, P_COLS do
         local ch = string.sub(row, c, c)
         if ch ~= "0" then
           local col = P_PAL[tonumber(ch)]
-          if col then fill(gc, col, x0 + (c - 1) * P_CELL, yy, P_CELL, P_CELL) end
+          if col then fill(gc, col, x0 + (c - 1) * cell, yy, cell, cell) end
         end
       end
     end
-    for i = 0, 10 do line(gc, {224, 228, 238}, x0 + i * 30, y0, x0 + i * 30, y0 + P_ROWS * P_CELL) end
-    for i = 0, 5 do line(gc, {224, 228, 238}, x0, y0 + i * 30, x0 + P_COLS * P_CELL, y0 + i * 30) end
-    frame(gc, C.edge, x0, y0, P_COLS * P_CELL, P_ROWS * P_CELL)
-    local ccx = x0 + (st.cx - 1) * P_CELL
-    local ccy = y0 + (st.cy - 1) * P_CELL
-    line(gc, C.black, ccx, ccy, ccx + P_CELL, ccy)
-    line(gc, C.black, ccx, ccy + P_CELL, ccx + P_CELL, ccy + P_CELL)
-    line(gc, C.black, ccx, ccy, ccx, ccy + P_CELL)
-    line(gc, C.black, ccx + P_CELL, ccy, ccx + P_CELL, ccy + P_CELL)
+    local step = cell * 5
+    for i = 0, 10 do line(gc, {224, 228, 238}, x0 + i * step, y0, x0 + i * step, y0 + chh) end
+    for i = 0, 5 do line(gc, {224, 228, 238}, x0, y0 + i * step, x0 + cw, y0 + i * step) end
+    frame(gc, C.edge, x0, y0, cw, chh)
+    local ccx = x0 + (st.cx - 1) * cell
+    local ccy = y0 + (st.cy - 1) * cell
+    line(gc, C.black, ccx, ccy, ccx + cell, ccy)
+    line(gc, C.black, ccx, ccy + cell, ccx + cell, ccy + cell)
+    line(gc, C.black, ccx, ccy, ccx, ccy + cell)
+    line(gc, C.black, ccx + cell, ccy, ccx + cell, ccy + cell)
     local fy = y + h - 10
     local hint = "drag to draw  S save  L load  N clear"
     if st.msg ~= "" then hint = st.msg end
@@ -2916,25 +2990,253 @@ defApp({
   end,
 })
 
+--//////// Monitor app ////////
+
+defApp({
+  id = "monitor", name = "Monitor", w = 252, h = 166, minW = 180, minH = 100,
+  new = function()
+    return { sel = 1, msg = "" }
+  end,
+  key = function(st, ev, a)
+    local pids = {}
+    for pid in pairs(K.procs) do pids[#pids + 1] = pid end
+    table.sort(pids)
+    if #pids < 1 then return end
+    if st.sel < 1 then st.sel = 1 end
+    if st.sel > #pids then st.sel = #pids end
+    if ev == "arrow" then
+      if a == "up" then st.sel = st.sel - 1
+      elseif a == "down" then st.sel = st.sel + 1 end
+      if st.sel < 1 then st.sel = 1 end
+      if st.sel > #pids then st.sel = #pids end
+      st.msg = ""
+    elseif ev == "char" and (a == "k" or a == "K") then
+      local p = K.procs[pids[st.sel]]
+      if p then
+        if p.pid == 1 then st.msg = "cannot kill init"
+        elseif p.name == "lde" then st.msg = "cannot kill the desktop"
+        elseif FS.uid ~= 0 and p.uid ~= FS.uid then st.msg = "permission denied"
+        else
+          if K.onKill then K.onKill(p) end
+          K.procs[p.pid] = nil
+          st.msg = "killed " .. p.pid .. " " .. p.name
+        end
+      end
+    elseif ev == "char" and (a == "r" or a == "R") then
+      st.msg = "list refreshed"
+    elseif ev == "esc" then
+      return "close"
+    end
+  end,
+  mouse = function(st, ev, cx, cy, x, y, w, h)
+    if ev ~= "down" then return end
+    if cy >= 38 then
+      local r = floor((cy - 38) / 11) + 1
+      local pids = {}
+      for pid in pairs(K.procs) do pids[#pids + 1] = pid end
+      table.sort(pids)
+      if r >= 1 and r <= #pids then
+        st.sel = r
+        st.msg = ""
+      end
+    end
+  end,
+  draw = function(gc, st, x, y, w, h)
+    fill(gc, C.panel, x, y, w, h)
+    local pids = {}
+    for pid in pairs(K.procs) do pids[#pids + 1] = pid end
+    table.sort(pids)
+    if st.sel > #pids then st.sel = #pids end
+    if st.sel < 1 then st.sel = 1 end
+    local kb = floor(luaMemKB())
+    text(gc, C.white, "Processes: " .. #pids, x + 6, y + 4, "b", 9)
+    textRight(gc, C.dim, "Mem " .. kb .. " KB / 64 MB", x + w - 6, y + 5, "r", 8)
+    local bw = w - 12
+    fill(gc, C.panel2, x + 6, y + 16, bw, 5)
+    local used = floor(bw * kb / 65536)
+    if used < 1 then used = 1 end
+    if used > bw then used = bw end
+    fill(gc, C.accent, x + 6, y + 16, used, 5)
+    fill(gc, {12, 16, 26}, x + 4, y + 26, w - 8, h - 26 - 14)
+    frame(gc, C.edge, x + 4, y + 26, w - 8, h - 26 - 14)
+    text(gc, C.dim, "  PID USER    STAT   RSS COMMAND", x + 8, y + 28, "r", 7)
+    local rows = floor((h - 26 - 14 - 13) / 11)
+    if rows < 1 then rows = 1 end
+    local first = 1
+    if st.sel > rows then first = st.sel - rows + 1 end
+    for r = 0, rows - 1 do
+      local i = first + r
+      local p = K.procs[pids[i]]
+      if not p then break end
+      local ry = y + 39 + r * 11
+      if i == st.sel then fill(gc, C.sel, x + 5, ry - 1, w - 10, 11) end
+      local ln = string.format("%5d %-7s %-4s %5d %s", floor(p.pid), string.sub(p.user, 1, 7), "S", floor(900 + p.pid * 37), p.cmd)
+      text(gc, i == st.sel and C.white or C.text, fitText(gc, ln, w - 16, "r", 8), x + 8, ry, "r", 8)
+    end
+    local fy = y + h - 11
+    if st.msg ~= "" then
+      text(gc, C.ok, fitText(gc, st.msg, w - 12, "r", 8), x + 6, fy, "r", 8)
+    else
+      text(gc, C.dim, "K kill  R refresh  ESC close", x + 6, fy, "r", 8)
+    end
+  end,
+})
+
+--//////// Logs app ////////
+
+defApp({
+  id = "logs", name = "Logs", w = 264, h = 164, minW = 180, minH = 90,
+  new = function()
+    return { scroll = 0, msg = "" }
+  end,
+  key = function(st, ev, a)
+    if ev == "arrow" then
+      if a == "up" then st.scroll = st.scroll - 1
+      elseif a == "down" then st.scroll = st.scroll + 1 end
+      if st.scroll < 0 then st.scroll = 0 end
+      st.msg = ""
+    elseif ev == "char" then
+      local c = string.lower(a)
+      if c == "s" then
+        local home = K.session.home or "/home/user"
+        local ok, err = fs.write(home .. "/dmesg.log", table.concat(K.logs, "\n") .. "\n")
+        if ok then
+          fsSave()
+          st.msg = "saved " .. home .. "/dmesg.log"
+        else
+          st.msg = tostring(err)
+        end
+      elseif c == "g" then
+        st.scroll = 0
+        st.msg = ""
+      end
+    elseif ev == "esc" then
+      return "close"
+    end
+  end,
+  mouse = function(st, ev, cx, cy, x, y, w, h)
+    if ev ~= "down" then return end
+    if cy < 15 then return end
+    if cy < h * 0.45 then st.scroll = st.scroll - 3
+    else st.scroll = st.scroll + 3 end
+    if st.scroll < 0 then st.scroll = 0 end
+  end,
+  draw = function(gc, st, x, y, w, h)
+    fill(gc, {12, 15, 22}, x, y, w, h)
+    fill(gc, C.panel, x, y, w, 15)
+    fill(gc, C.edge, x, y + 14, w, 1)
+    text(gc, C.white, "System log", x + 6, y + 3, "b", 8)
+    textRight(gc, C.dim, #K.logs .. " lines", x + w - 6, y + 4, "r", 8)
+    local cols = floor((w - 12) / 4.4)
+    if cols < 20 then cols = 20 end
+    local all = {}
+    for i = 1, #K.logs do
+      local wl = wrapText(K.logs[i], cols)
+      for k = 1, #wl do all[#all + 1] = wl[k] end
+    end
+    local rows = floor((h - 15 - 12) / 10)
+    if rows < 1 then rows = 1 end
+    local maxScroll = #all - rows
+    if maxScroll < 0 then maxScroll = 0 end
+    if st.scroll > maxScroll then st.scroll = maxScroll end
+    if st.scroll < 0 then st.scroll = 0 end
+    for r = 0, rows - 1 do
+      local ln = all[st.scroll + r + 1]
+      if not ln then break end
+      local col = C.text
+      if string.find(ln, "session", 1, true) or string.find(ln, "lde:", 1, true) then col = C.accent end
+      text(gc, col, ln, x + 5, y + 18 + r * 10, "r", 8)
+    end
+    local fy = y + h - 11
+    if st.msg ~= "" then
+      text(gc, C.ok, fitText(gc, st.msg, w - 12, "r", 8), x + 6, fy, "r", 8)
+    else
+      text(gc, C.dim, "arrows/click scroll  G top  S save  ESC close", x + 6, fy, "r", 8)
+    end
+  end,
+})
+
 --//////// Settings app ////////
 
-local SET_ROWS = { "Save disk image", "Format disk", "Log out", "Reboot" }
+local SET_ROWS = { "Save disk image", "Change resolution", "Format disk", "Log out", "Reboot", "Power off" }
+local SET_KEYS = { "S", "R", "F", "", "", "" }
 
 local function setRowRect(i, w)
-  return 8, 86 + (i - 1) * 15, w - 16, 14
+  return 8, 80 + (i - 1) * 14, w - 16, 13
+end
+
+local function settingsDoResolution(st, text)
+  text = trim(text)
+  if text == "auto" or text == "native" then
+    applyResolution(nil)
+    st.msg = "resolution: " .. resolutionLabel()
+    return
+  end
+  local w, h = string.match(text, "^(%d+)[xX%*](%d+)$")
+  if not w then
+    st.msg = "bad format: use WxH like 424x282"
+    return
+  end
+  local ok, err = applyResolution(tonumber(w), tonumber(h))
+  if ok then st.msg = "resolution: " .. resolutionLabel()
+  else st.msg = tostring(err) end
+end
+
+local function settingsFormat(st)
+  if FS.uid ~= 0 then
+    st.msg = "need root (su root in Terminal)"
+    return
+  end
+  fsFormat()
+  SH.loadPkgs()
+  applyResolution(nil)
+  local ok, err = fsSave()
+  st.msg = ok and "disk formatted" or tostring(err)
+end
+
+local function settingsAct(st, i)
+  if i == 1 then
+    local ok, err = fsSave()
+    st.msg = ok and "disk image saved" or tostring(err)
+  elseif i == 2 then
+    st.prompt = { text = V.w .. "x" .. V.h }
+    st.msg = ""
+  elseif i == 3 then
+    if FS.uid ~= 0 then st.msg = "need root (su root in Terminal)" else st.confirm = true end
+  elseif i == 4 then
+    return { action = "logout" }
+  elseif i == 5 then
+    return { action = "reboot" }
+  elseif i == 6 then
+    return { action = "poweroff" }
+  end
 end
 
 defApp({
-  id = "settings", name = "Settings", w = 252, h = 170, minW = 200, minH = 150,
+  id = "settings", name = "Settings", w = 252, h = 176, minW = 200, minH = 150,
   new = function()
-    return { confirm = false, msg = "" }
+    return { confirm = false, msg = "", prompt = nil }
   end,
   key = function(st, ev, a)
+    if st.prompt then
+      local p = st.prompt
+      if ev == "char" then
+        if #p.text < 16 and string.match(a, "^[%w]$") then p.text = p.text .. a end
+      elseif ev == "back" then
+        p.text = string.sub(p.text, 1, -2)
+      elseif ev == "esc" then
+        st.prompt = nil
+        st.msg = "resolution unchanged"
+      elseif ev == "enter" then
+        st.prompt = nil
+        settingsDoResolution(st, p.text)
+      end
+      return
+    end
     if st.confirm then
       st.confirm = false
       if ev == "char" and (a == "y" or a == "Y") then
-        if FS.uid ~= 0 then st.msg = "need root: use 'su root' in Terminal"
-        else fsFormat() SH.loadPkgs() local ok, err = fsSave() st.msg = ok and "disk formatted" or tostring(err) end
+        settingsFormat(st)
       else
         st.msg = "format cancelled"
       end
@@ -2943,10 +3245,12 @@ defApp({
     if ev == "char" then
       local c = string.lower(a)
       if c == "s" then
-        local ok, err = fsSave()
-        st.msg = ok and "disk image saved" or tostring(err)
+        settingsAct(st, 1)
+      elseif c == "r" then
+        st.prompt = { text = V.w .. "x" .. V.h }
+        st.msg = ""
       elseif c == "f" then
-        if FS.uid ~= 0 then st.msg = "need root: use 'su root' in Terminal" else st.confirm = true end
+        settingsAct(st, 3)
       end
     elseif ev == "esc" then
       return "close"
@@ -2954,13 +3258,13 @@ defApp({
   end,
   mouse = function(st, ev, cx, cy, x, y, w, h)
     if ev ~= "down" then return end
+    if st.prompt then return end
     if st.confirm then
       local by = h - 20
       if cy >= by and cy <= by + 13 then
         if cx >= 8 and cx <= 56 then
           st.confirm = false
-          if FS.uid ~= 0 then st.msg = "need root: use 'su root' in Terminal"
-          else fsFormat() SH.loadPkgs() local ok, err = fsSave() st.msg = ok and "disk formatted" or tostring(err) end
+          settingsFormat(st)
         elseif cx >= 62 and cx <= 110 then
           st.confirm = false
           st.msg = "format cancelled"
@@ -2971,45 +3275,62 @@ defApp({
     for i = 1, #SET_ROWS do
       local bx, by, bw, bh = setRowRect(i, w)
       if cx >= bx and cx <= bx + bw and cy >= by and cy <= by + bh then
-        if i == 1 then
-          local ok, err = fsSave()
-          st.msg = ok and "disk image saved" or tostring(err)
-        elseif i == 2 then
-          if FS.uid ~= 0 then st.msg = "need root: use 'su root' in Terminal" else st.confirm = true end
-        elseif i == 3 then
-          return { action = "logout" }
-        elseif i == 4 then
-          return { action = "reboot" }
-        end
-        return
+        return settingsAct(st, i)
       end
     end
   end,
   draw = function(gc, st, x, y, w, h)
     fill(gc, C.panel, x, y, w, h)
-    text(gc, C.white, "Lunix 1.1 (Real Boy)", x + 10, y + 5, "b", 11)
-    text(gc, C.dim, "Kernel " .. K.version .. "  " .. _VERSION, x + 10, y + 19, "r", 8)
-    text(gc, C.text, K.session.user .. "@" .. K.hostname .. "  (" .. (FS.uid == 0 and "root" or "user") .. ")", x + 10, y + 29, "r", 8)
-    text(gc, C.text, "Lua mem: " .. string.format("%.0f", luaMemKB()) .. " KB", x + 10, y + 39, "r", 8)
-    local files = 0
-    for _, n in pairs(FS.nodes) do if not n.d then files = files + 1 end end
-    text(gc, C.text, "Disk: " .. sizeStr(FS.used) .. " / " .. sizeStr(FS.limit) .. "  " .. files .. " files", x + 10, y + 49, "r", 8)
-    text(gc, C.text, "Image: " .. sizeStr(FS.persisted) .. " / " .. sizeStr(MAX_CHUNKS * DISK_CHUNK), x + 10, y + 59, "r", 8)
-    text(gc, C.text, "Uptime: " .. fmtClock(uptimeSec()), x + 10, y + 69, "r", 8)
-    local m = st.msg
-    if m == "" and FS.saveMsg ~= "" then m = FS.saveMsg end
-    if m ~= "" then textRight(gc, C.ok, fitText(gc, m, w - 100, "r", 8), x + w - 8, y + 69, "r", 8) end
+    text(gc, C.white, "Lunix 1.2 (Real Boy)", x + 10, y + 3, "b", 11)
+    local files, dirs, nproc = 0, 0, 0
+    for _, n in pairs(FS.nodes) do
+      if n.d then dirs = dirs + 1 else files = files + 1 end
+    end
+    for _ in pairs(K.procs) do nproc = nproc + 1 end
+    local lines = {
+      "Kernel " .. K.version .. "  Lua " .. _VERSION .. "  LDE 1.2",
+      K.session.user .. "@" .. K.hostname .. " (" .. (FS.uid == 0 and "root" or "user") .. ")  mem " .. string.format("%.0f", luaMemKB()) .. " KB",
+      "Disk " .. sizeStr(FS.used) .. " / " .. sizeStr(FS.limit) .. "  " .. files .. " files  " .. dirs .. " dirs",
+      "Image " .. sizeStr(FS.persisted) .. " / " .. sizeStr(MAX_CHUNKS * DISK_CHUNK) .. "  ps " .. nproc,
+      "Screen " .. resolutionLabel(),
+      "Window " .. floor(PW) .. "x" .. floor(PH) .. "  up " .. fmtClock(uptimeSec()),
+    }
+    for i = 1, #lines do
+      local col = C.text
+      if i == 5 then col = C.accent end
+      text(gc, col, fitText(gc, lines[i], w - 20, "r", 8), x + 10, y + 16 + (i - 1) * 10, "r", 8)
+    end
     for i = 1, #SET_ROWS do
       local bx, by, bw, bh = setRowRect(i, w)
       fill(gc, C.panel2, x + bx, y + by, bw, bh)
       frame(gc, C.edge, x + bx, y + by, bw, bh)
       local col = C.text
-      if i == 2 then col = C.warn end
-      text(gc, col, SET_ROWS[i], x + bx + 6, y + by + 2, "r", 9)
-      if i == 2 then textRight(gc, C.dim, "F", x + bx + bw - 6, y + by + 3, "r", 8)
-      elseif i == 1 then textRight(gc, C.dim, "S", x + bx + bw - 6, y + by + 3, "r", 8) end
+      if i == 3 then col = C.warn end
+      text(gc, col, SET_ROWS[i], x + bx + 6, y + by + 2, "r", 8)
+      if i == 2 then
+        textRight(gc, C.dim, V.w .. "x" .. V.h, x + bx + bw - 20, y + by + 3, "r", 8)
+      end
+      if SET_KEYS[i] ~= "" then
+        textRight(gc, C.dim, SET_KEYS[i], x + bx + bw - 6, y + by + 3, "r", 8)
+      end
     end
-    if st.confirm then
+    local m = st.msg
+    if m == "" and FS.saveMsg ~= "" then m = FS.saveMsg end
+    local fy = y + h - 11
+    if m ~= "" then
+      text(gc, C.ok, fitText(gc, m, w - 12, "r", 8), x + 8, fy, "r", 8)
+    else
+      text(gc, C.dim, "S save  R resolution  F format", x + 8, fy, "r", 8)
+    end
+    if st.prompt then
+      local p = st.prompt
+      fill(gc, C.bg2, x + 4, y + h - 36, w - 8, 32)
+      frame(gc, C.accent, x + 4, y + h - 36, w - 8, 32)
+      text(gc, C.text, "Resolution: WxH (250..476 x 185..316) or auto", x + 9, y + h - 33, "r", 7)
+      fill(gc, C.panel2, x + 9, y + h - 20, w - 18, 12)
+      frame(gc, C.edge, x + 9, y + h - 20, w - 18, 12)
+      text(gc, C.white, fitTail(gc, p.text .. "_", w - 24, "r", 8), x + 12, y + h - 18, "r", 8)
+    elseif st.confirm then
       fill(gc, {58, 24, 24}, x + 2, y + h - 44, w - 4, 40)
       frame(gc, C.danger, x + 2, y + h - 44, w - 4, 40)
       textCenter(gc, C.white, "Format the disk? All files will be lost.", x + w / 2, y + h - 40, "b", 8)
@@ -3021,7 +3342,6 @@ defApp({
     end
   end,
 })
-
 
 --//////// Desktop state and drawing ////////
 
@@ -3038,6 +3358,97 @@ local function redraw()
   platform.window:invalidate()
 end
 
+--//////// Resolution management ////////
+
+local function saveResolutionCfg()
+  local old = FS.uid
+  FS.uid = 0
+  fs.write("/etc/lde.conf", "resolution=" .. (V.custom and (V.w .. "x" .. V.h) or "auto") .. "\n")
+  FS.uid = old
+  fsSave()
+end
+
+local function updateView()
+  if not V.custom then
+    local w, h = PW, PH
+    if w > RES_MAX_W then w = RES_MAX_W end
+    if h > RES_MAX_H then h = RES_MAX_H end
+    if w < RES_MIN_W and PW >= RES_MIN_W then w = RES_MIN_W end
+    if h < RES_MIN_H and PH >= RES_MIN_H then h = RES_MIN_H end
+    V.w, V.h = w, h
+  end
+  W, H = V.w, V.h
+  local s = PW / W
+  local sy = PH / H
+  if sy < s then s = sy end
+  if s > 3 then s = 3 end
+  if s <= 0 then s = 1 end
+  VS.s = s
+  VS.ox = floor((PW - W * s) / 2)
+  VS.oy = floor((PH - H * s) / 2)
+end
+
+local function loadResolutionCfg()
+  V.custom = false
+  V.loaded = true
+  local old = FS.uid
+  FS.uid = 0
+  local txt = fs.read("/etc/lde.conf") or ""
+  FS.uid = old
+  local mode = string.match(txt, "resolution=([^\r\n]+)")
+  if mode and mode ~= "auto" then
+    local w, h = string.match(mode, "^(%d+)[xX%*](%d+)$")
+    if w then
+      V.w, V.h = clampRes(w, h)
+      V.custom = true
+    end
+  end
+  updateView()
+end
+
+local function clampWindows()
+  for i = 1, #G.windows do
+    local win = G.windows[i]
+    if win.max then win.x, win.y, win.w, win.h = 0, 0, W, H - PB - TH end
+    local minW = win.def.minW or 140
+    local minH = win.def.minH or 70
+    if win.w > W - 2 then win.w = math.max(minW, W - 2) end
+    if win.h > H - PB - TH - 2 then win.h = math.max(minH, H - PB - TH - 2) end
+    if win.x + win.w > W then win.x = W - win.w end
+    if win.x < 0 then win.x = 0 end
+    if win.y + TH + win.h > H - PB then win.y = H - PB - TH - win.h end
+    if win.y < 0 then win.y = 0 end
+  end
+end
+
+applyResolution = function(w, h)
+  if w == nil or w == "auto" then
+    V.custom = false
+    V.loaded = true
+    updateView()
+    saveResolutionCfg()
+  else
+    w = tonumber(w)
+    h = tonumber(h)
+    if not w or not h then return false, "use WxH, for example 424x282" end
+    if w < RES_MIN_W or w > RES_MAX_W or h < RES_MIN_H or h > RES_MAX_H then
+      return false, "range " .. RES_MIN_W .. ".." .. RES_MAX_W .. " x " .. RES_MIN_H .. ".." .. RES_MAX_H
+    end
+    V.w, V.h = floor(w), floor(h)
+    V.custom = true
+    V.loaded = true
+    updateView()
+    saveResolutionCfg()
+  end
+  clampWindows()
+  redraw()
+  return true
+end
+
+resolutionLabel = function()
+  return V.w .. "x" .. V.h .. (V.custom and " custom " or " auto ") .. floor(VS.s * 100 + 0.5) .. "%"
+end
+
 local function appTitle(def, st)
   local t = def.title
   if type(t) == "function" then t = t(st) end
@@ -3048,12 +3459,23 @@ local function winTitle(win)
   return appTitle(win.def, win.st)
 end
 
-local ICON_COLS, ICON_W, ICON_H, ICON_X0, ICON_Y0 = 2, 62, 54, 4, 6
+local ICON_COLS = 3
+
+local function iconLayout()
+  local n = #appList
+  if n < 1 then n = 1 end
+  local rows = ceil(n / ICON_COLS)
+  local cw = floor(W / ICON_COLS)
+  local ch = floor((H - PB - 4) / rows)
+  if ch > 56 then ch = 56 end
+  return cw, ch
+end
 
 local function iconRect(i)
+  local cw, ch = iconLayout()
   local col = (i - 1) % ICON_COLS
   local row = floor((i - 1) / ICON_COLS)
-  return ICON_X0 + col * ICON_W, ICON_Y0 + row * ICON_H, ICON_W - 4, ICON_H - 4
+  return col * cw + 2, 4 + row * ch, cw - 4, ch - 2
 end
 
 local function drawWallpaper(gc)
@@ -3078,11 +3500,9 @@ local function drawWallpaper(gc)
   end
   -- crescent moon
   local mx, my = W - 58, 30
-  rgb(gc, {200, 214, 226})
-  gc:fillArc(mx - 20, my - 20, 40, 40, 0, 360)
-  rgb(gc, {34, 76, 100})
-  gc:fillArc(mx - 10, my - 24, 38, 38, 0, 360)
-  textRight(gc, {150, 186, 196}, "Lunix 1.1", W - 8, areaH - 14, "b", 8)
+  arcFill(gc, {200, 214, 226}, mx - 20, my - 20, 40, 40)
+  arcFill(gc, {34, 76, 100}, mx - 10, my - 24, 38, 38)
+  textRight(gc, {150, 186, 196}, "Lunix 1.2", W - 8, areaH - 14, "b", 8)
 end
 
 local function drawIcon(gc, id, x, y)
@@ -3122,6 +3542,21 @@ local function drawIcon(gc, id, x, y)
     fill(gc, {96, 214, 140}, x + 20, y + 15, 5, 5)
     fill(gc, {86, 156, 255}, x + 10, y + 18, 5, 5)
     fill(gc, {200, 140, 255}, x + 15, y + 21, 5, 5)
+  elseif id == "monitor" then
+    fill(gc, {16, 20, 30}, x + 2, y + 3, 28, 26)
+    frame(gc, {90, 102, 128}, x + 2, y + 3, 28, 26)
+    fill(gc, {96, 214, 140}, x + 5, y + 8, 15, 2)
+    fill(gc, {86, 156, 255}, x + 5, y + 13, 21, 2)
+    fill(gc, {246, 184, 82}, x + 5, y + 18, 10, 2)
+    fill(gc, {235, 90, 90}, x + 5, y + 23, 17, 2)
+  elseif id == "logs" then
+    fill(gc, {244, 246, 250}, x + 6, y + 1, 20, 29)
+    frame(gc, {150, 160, 178}, x + 6, y + 1, 20, 29)
+    fill(gc, {120, 132, 158}, x + 9, y + 5, 14, 1)
+    fill(gc, {120, 132, 158}, x + 9, y + 9, 14, 1)
+    fill(gc, {235, 90, 90}, x + 9, y + 13, 14, 1)
+    fill(gc, {120, 132, 158}, x + 9, y + 17, 10, 1)
+    fill(gc, {120, 132, 158}, x + 9, y + 21, 12, 1)
   elseif id == "settings" then
     for i = 0, 2 do
       local yy = y + 9 + i * 8
@@ -3211,38 +3646,44 @@ local function menuItems()
   return items
 end
 
-local MENU_W, MENU_ROW = 124, 14
+local MENU_W = 124
 
 local function menuGeom()
   local items = menuItems()
-  local mh = 15 + #items * MENU_ROW + 4
-  return 2, H - PB - mh, MENU_W, mh, items
+  local maxh = H - PB - 6
+  local rowh = floor((maxh - 19) / #items)
+  if rowh > 14 then rowh = 14 end
+  if rowh < 9 then rowh = 9 end
+  local mh = 15 + #items * rowh + 4
+  return 2, H - PB - mh, MENU_W, mh, items, rowh
 end
 
 local function drawMenu(gc)
-  local mx, my, mw, mh, items = menuGeom()
+  local mx, my, mw, mh, items, rowh = menuGeom()
   fill(gc, C.panel, mx, my, mw, mh)
   frame(gc, C.accent, mx, my, mw, mh)
   fill(gc, C.accent2, mx + 1, my + 1, mw - 2, 13)
-  text(gc, C.white, "Lunix 1.1", mx + 6, my + 3, "b", 8)
+  text(gc, C.white, "Lunix 1.2", mx + 6, my + 3, "b", 8)
   textRight(gc, C.white, K.session.user, mx + mw - 6, my + 3, "r", 8)
   local sel = 0
   for i = 1, #items do if not items[i].sep then sel = sel + 1; if sel == G.menuSel then items[i].sel = true end end end
   for i = 1, #items do
     local it = items[i]
-    local ry = my + 15 + (i - 1) * MENU_ROW
+    local ry = my + 15 + (i - 1) * rowh
+    local ty = ry + floor((rowh - 10) / 2)
+    if ty < ry then ty = ry end
     if it.sep then
-      fill(gc, C.edge, mx + 6, ry + 6, mw - 12, 1)
+      fill(gc, C.edge, mx + 6, ry + floor(rowh / 2), mw - 12, 1)
     else
-      if it.sel then fill(gc, C.sel, mx + 3, ry, mw - 6, MENU_ROW - 1) end
-      fill(gc, it.sel and C.accent or C.dim, mx + 8, ry + 5, 4, 4)
-      text(gc, it.sel and C.white or C.text, it.label, mx + 17, ry + 2, it.sel and "b" or "r", 8)
+      if it.sel then fill(gc, C.sel, mx + 3, ry, mw - 6, rowh - 1) end
+      fill(gc, it.sel and C.accent or C.dim, mx + 8, ry + floor(rowh / 2) - 2, 4, 4)
+      text(gc, it.sel and C.white or C.text, it.label, mx + 17, ty, it.sel and "b" or "r", 8)
     end
   end
 end
 
 local BOOT_LINES = {
-  "[    0.000000] Lunix version 1.1.0-lunix (builder@nspire) #1",
+  "[    0.000000] Lunix version 1.2.0-lunix (builder@nspire) #1",
   "[    0.000000] Command line: root=/dev/ram0 rw quiet",
   "[    0.004000] TI-Nspire Lua virtual machine ready",
   "[    0.006000] RAM disk: 64 MB, 6000-byte save chunks",
@@ -3257,7 +3698,7 @@ local BOOT_LINES = {
   "[    0.071000] init[1]: loading userland from /etc",
   "[    0.080000] lunix login: starting login manager",
   "",
-  "Lunix 1.1 (Real Boy)  nspire tty1",
+  "Lunix 1.2 (Real Boy)  nspire tty1",
 }
 
 local function drawBoot(gc)
@@ -3296,7 +3737,7 @@ local function drawLogin(gc)
   fill(gc, C.panel, px, py, pw, ph)
   frame(gc, C.accent, px, py, pw, ph)
   fill(gc, C.accent2, px + 1, py + 1, pw - 2, 16)
-  text(gc, C.white, "Lunix 1.1 (Real Boy)", px + 8, py + 4, "b", 9)
+  text(gc, C.white, "Lunix 1.2 (Real Boy)", px + 8, py + 4, "b", 9)
   textRight(gc, C.white, "tty1", px + pw - 8, py + 5, "r", 8)
   local lg = G.login
   text(gc, C.text, "login:", px + 10, py + 38, "r", 9)
@@ -3324,7 +3765,7 @@ end
 
 local function drawShutdown(gc)
   fill(gc, C.black, 0, 0, W, H)
-  textCenter(gc, C.accent, "Lunix 1.1", W / 2, 62, "b", 16)
+  textCenter(gc, C.accent, "Lunix 1.2", W / 2, 62, "b", 16)
   textCenter(gc, C.white, "System halted.", W / 2, 92, "b", 11)
   textCenter(gc, C.dim, "It is now safe to turn off your calculator.", W / 2, 112, "r", 8)
   textCenter(gc, C.dim, "Press ENTER to start again.", W / 2, 130, "r", 8)
@@ -3750,9 +4191,9 @@ local function mouseDown(x, y)
     return
   end
   if G.menu then
-    local mx, my, mw, mh, items = menuGeom()
+    local mx, my, mw, mh, items, rowh = menuGeom()
     if x >= mx and x <= mx + mw and y >= my and y <= my + mh then
-      local idx = floor((y - (my + 15)) / MENU_ROW) + 1
+      local idx = floor((y - (my + 15)) / rowh) + 1
       if items[idx] and not items[idx].sep then
         G.menu = false
         wmAction(G.focus, items[idx].action)
@@ -3924,6 +4365,7 @@ local function initOS()
     fsSave()
   end
   SH.loadPkgs()
+  loadResolutionCfg()
   bootSystem()
   G.mode = "boot"
   G.bootT = 0
@@ -3935,8 +4377,10 @@ end
 
 function on.activate()
   initOS()
-  W = platform.window:width()
-  H = platform.window:height()
+  PW = platform.window:width() or 318
+  PH = platform.window:height() or 212
+  if not V.loaded then loadResolutionCfg() end
+  updateView()
   timer.start(0.1)
   redraw()
 end
@@ -3954,15 +4398,9 @@ function on.destroy()
 end
 
 function on.resize(w, h)
-  if w and h then W, H = w, h end
-  for i = 1, #G.windows do
-    local win = G.windows[i]
-    if win.max then win.x, win.y, win.w, win.h = 0, 0, W, H - PB - TH end
-    if win.x + win.w > W then win.x = W - win.w end
-    if win.x < 0 then win.x = 0 end
-    if win.y + TH + win.h > H - PB then win.y = H - PB - TH - win.h end
-    if win.y < 0 then win.y = 0 end
-  end
+  if w and h then PW, PH = w, h end
+  updateView()
+  clampWindows()
   redraw()
 end
 
@@ -3987,8 +4425,15 @@ function on.timer()
 end
 
 function on.paint(gc)
-  W = platform.window:width()
-  H = platform.window:height()
+  local pw = platform.window:width()
+  local ph = platform.window:height()
+  if pw and ph and (pw ~= PW or ph ~= PH) then
+    PW, PH = pw, ph
+    if not V.loaded then loadResolutionCfg() end
+    updateView()
+  end
+  rgb(gc, C.black)
+  gc:fillRect(0, 0, floor(PW), floor(PH))
   if G.mode == "boot" then drawBoot(gc) return end
   if G.mode == "login" then drawLogin(gc) return end
   if G.mode == "shutdown" then drawShutdown(gc) return end
@@ -4009,18 +4454,25 @@ function on.backspaceKey() handleKey("back") end
 function on.deleteKey() handleKey("back") end
 function on.arrowKey(k) handleKey("arrow", k) end
 
+local function toLogical(x, y)
+  return (x - VS.ox) / VS.s, (y - VS.oy) / VS.s
+end
+
 function on.mouseDown(x, y)
   if type(x) ~= "number" or type(y) ~= "number" then return end
-  mouseDown(x, y)
+  local lx, ly = toLogical(x, y)
+  mouseDown(lx, ly)
 end
 
 function on.mouseMove(x, y)
   if type(x) ~= "number" or type(y) ~= "number" then return end
-  mouseMove(x, y)
+  local lx, ly = toLogical(x, y)
+  mouseMove(lx, ly)
 end
 
 function on.mouseUp(x, y)
   if type(x) ~= "number" or type(y) ~= "number" then return end
-  mouseUp(x, y)
+  local lx, ly = toLogical(x, y)
+  mouseUp(lx, ly)
 end
 

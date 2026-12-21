@@ -1,4 +1,4 @@
-# Lunix 1.1 "Real Boy"
+# Lunix 1.2 "Real Boy"
 
 A tiny Unix-like Linux distro for the TI-Nspire, written in **one Lua file**.
 
@@ -8,7 +8,7 @@ desktop session, and gives you a root filesystem, a shell, and a window
 manager, all inside a single TI-Nspire Lua document.
 
 ```
-lunix.lua        1 file, about 128 KB, ASCII only, Lua 5.1 compatible
+lunix.lua        1 file, about 140 KB, ASCII only, Lua 5.1 compatible
 RAM disk         64 MB file system budget
 Saved image      up to ~240 KB in TI variables lnosc, lnos1..lnos40
 UI               318 x 212 window (TI-Nspire page), mouse or touchpad
@@ -39,15 +39,15 @@ UI               318 x 212 window (TI-Nspire page), mouse or touchpad
 
   `cat cd chmod chown clear cp date df dmesg du echo edit env exit export
   find free grep halt head help history hostname id kill logout ls mkdir
-  mount mv neofetch passwd pkg poweroff ps pwd reboot rm rmdir set sh
-  shutdown sort stat su tail touch tree uname uniq unset uptime wc which
+  mount mv neofetch passwd pkg poweroff ps pwd reboot rm rmdir set setres
+  sh shutdown sort stat su tail touch tree uname uniq unset uptime wc which
   who whoami`
 
 - Package manager: `pkg install cowsay`, `pkg install fortune`
   (run `su root` first).
 - `neofetch` prints the penguin and system info.
 
-### Desktop (LDE 1.1)
+### Desktop (LDE 1.2)
 - **Window manager**: overlapping windows, focus, drag the title bar to
   move, drag the bottom-right corner to resize, minimize / maximize / close
   buttons, double-click a title bar to maximize.
@@ -61,7 +61,30 @@ UI               318 x 212 window (TI-Nspire page), mouse or touchpad
   - **Calculator** - expression evaluator (`sqrt sin cos tan ln log pi ans ...`).
   - **Terminal** - the `lsh` shell.
   - **Paint** - draw with the mouse, 50 x 25 grid, 6 colours, save/load.
-  - **Settings** - system info, save disk image, format disk, log out, reboot.
+  - **Monitor** - process list, memory bar, `k` kills the selected process,
+    `r` refreshes.
+  - **Logs** - kernel log viewer, scroll with arrows or mouse, `g` jumps to
+    the top, `s` saves the log to `~/dmesg.log`.
+  - **Settings** - system info (kernel, user, memory, disk, image, screen,
+    window, uptime, processes), save disk image, change resolution, format
+    disk (root only), log out, reboot, power off.
+
+### Custom resolution
+TI-Lua cannot resize the host window, so Lunix uses a logical resolution
+that is scaled and centred in the real window (for example 424 x 282 shows
+at 75% on a 318 x 212 page, which gives more room on a TI-Nspire CX II).
+Change it in **Settings > Change resolution** (`R`), or in the Terminal:
+
+```
+setres          show the current resolution
+setres 424x282  set a custom resolution
+setres auto     fit the real window (default)
+```
+
+The allowed range is 250 x 185 to 476 x 316. The choice is stored in
+`/etc/lde.conf` (`resolution=auto` or `resolution=WxH`) and is kept after
+a reboot and in the saved disk image. App windows, the start menu, icons
+and the mouse are all scaled to match.
 
 ## Install
 
