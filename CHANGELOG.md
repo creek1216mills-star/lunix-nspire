@@ -1,5 +1,38 @@
 # Changelog
 
+## 3.0 "Big Tux" (2026-12-21)
+
+### Added
+- **Real startup chain**: BIOS POST (memory test, drive detect, hints),
+  **BIOS Setup** (Quick Boot, Memory Test, Boot Menu, Default Boot;
+  saved in TI variable `lnbios`), **Lunix Bootloader 3.0** (normal boot,
+  recovery mode with a root Terminal, BIOS Setup, reload saved disk image
+  `lnosc`, power off; 3 second countdown), kernel boot log, init.
+- **Services**: `service` command (`--status-all`, `start`, `stop`,
+  `restart`, `status`) for `udevd`, `syslogd` and `klogd`. They start at
+  boot and show in `ps` and Monitor.
+- **Full package manager**: repository with 7 packages (`cowsay`,
+  `fortune` 1.1, `hello`, `factor`, `primes`, `tux`, `matrix`),
+  dependencies (installing `primes` pulls `factor`), `pkg update`,
+  `upgrade`, `info`, `files`, `search`, `clean`, package database in
+  `/var/lib/pkg` (names, versions, file manifests, index), apt style
+  output, and an `apt` alias.
+- **Packages app** (GUI package manager): 10th desktop app, list with
+  versions, sections and installed markers, Install / Remove / Update
+  buttons, keys `ENTER`/`I`, `R`, `U`, `ESC`; asks for a root session.
+- New commands: `apt`, `service`, `runlevel`, `lsblk`, package commands
+  `hello`, `factor`, `primes`, `tux`, `matrix` (plus `cowsay`/`fortune`).
+- `reboot bios` and `reboot recovery` start the BIOS setup or the
+  recovery shell directly.
+- Settings and neofetch show the BIOS and package count.
+
+### Changed
+- `reboot` and power on now always go through POST and the bootloader.
+- Version strings now read `Lunix 3.0 "Big Tux"` and `3.0.0-lunix`.
+  (New version name at every release, see AGENTS.md.)
+- Desktop icons now use a 3 x 4 grid for the 10 apps.
+- Boot messages and `/etc/os-release`, README text, `neofetch` updated.
+
 ## 2.0 "Real Boy" (2026-12-21)
 
 ### Added

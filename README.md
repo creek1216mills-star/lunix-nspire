@@ -1,14 +1,15 @@
-# Lunix 2.0 "Real Boy"
+# Lunix 3.0 "Big Tux"
 
 A tiny Unix-like Linux distro for the TI-Nspire, written in **one Lua file**.
 
 Lunix turns a TI-Nspire CX (or CX II / computer software) into a small
-desktop computer: it boots with a kernel log, asks for a login, starts a
-desktop session, and gives you a root filesystem, a shell, and a window
-manager, all inside a single TI-Nspire Lua document.
+desktop computer: it starts with a BIOS POST and a bootloader, boots a
+kernel log and init services, asks for a login, starts a desktop
+session, and gives you a root filesystem, a shell, a package manager,
+and a window manager, all inside a single TI-Nspire Lua document.
 
 ```
-lunix.lua        1 file, about 200 KB, ASCII only, Lua 5.1 compatible
+lunix.lua        1 file, about 236 KB, ASCII only, Lua 5.1 compatible
 RAM disk         64 MB file system budget
 Saved image      up to ~240 KB in TI variables lnosc, lnos1..lnos40
 UI               318 x 212 window (TI-Nspire page), mouse or touchpad
@@ -20,14 +21,64 @@ UI               318 x 212 window (TI-Nspire page), mouse or touchpad
 - **Login screen** with two accounts: `user / user` and `root / root`.
   Passwords are stored as hashes in `/etc/shadow`, and `passwd` changes them.
 - **Root filesystem** with Unix permissions (owner, group, other; `rwx` bits):
-  `/bin /dev /etc /home /proc /tmp /usr /var`.
+  `/bin /dev /etc /home /proc /sbin /tmp /usr /var`.
 - **`/proc` and `/dev`** virtual files: `/proc/version`, `/proc/cpuinfo`,
   `/proc/meminfo`, `/proc/uptime`, `/proc/loadavg`, `/proc/mounts`,
   `/dev/null`, `/dev/zero`, `/dev/random`.
-- **Processes**: `init`, `udevd`, `syslogd`, `login`, `lde`, and one `sh`
-  per terminal window. See them with `ps`; stop one with `kill`.
-- **Boot and shutdown**: kernel messages, login manager, `reboot`,
+- **Processes**: `init`, `udevd`, `syslogd`, `klogd`, `login`, `lde`, and
+  one `sh` per terminal window. See them with `ps`; stop one with `kill`.
+- **Boot and shutdown**: `reboot`, `reboot bios`, `reboot recovery`,
   `poweroff`, `halt`, `shutdown`, `logout`.
+
+### Startup (BIOS, bootloader, init)
+1. **BIOS POST**: `Lunix BIOS v3.0` runs a memory test (65536K), detects
+   the RAM disk and shows the disk image size. `B` or `DEL` (backspace)
+   opens **BIOS Setup**, `ESC` opens the bootloader, any other key skips
+   to boot.
+2. **BIOS Setup** (classic blue screen, keyboard or mouse): Quick Boot,
+   Memory Test, Boot Menu and Default Boot (Normal / Recovery).
+   `S` saves and restarts, `D` loads defaults, `ESC` exits without
+   saving. Settings are stored in TI variable `lnbios` (like CMOS).
+3. **Bootloader**: `Lunix Bootloader 3.0` with a 3 second countdown:
+   normal boot, recovery mode (root desktop with a root Terminal),
+   BIOS Setup, reload the saved disk image (`lnosc`), or power off.
+4. **Kernel boot log** (Linux `dmesg` style) and **init**: starts `udevd`,
+   `syslogd`, `klogd`, mounts `/proc` `/dev` `/tmp`, then `tty1::respawn:/bin/login`.
+5. **Login** -> desktop session (`lde`).
+
+### Services
+`service --status-all` lists `udevd`, `syslogd`, `klogd`. As root:
+`service syslogd stop`, `service syslogd start`, `service klogd restart`,
+`service udevd status`. Stopped or started services show in `ps` and the
+Monitor app.
+
+### Package manager (`pkg`, also `apt`)
+A repository with 7 packages: `cowsay`, `fortune`, `hello`, `factor`,
+`primes` (depends on `factor`), `tux`, `matrix`.
+
+```
+pkg list [installed|available]   list packages and status
+pkg search TEXT                  search name, description or section
+pkg info NAME                    details, version, depends, status
+pkg files NAME                   files of a package
+pkg update                       fetch the package index (lunix/main)
+pkg install NAME...              install (pulls dependencies too)
+pkg remove NAME                  remove (refuses to break dependencies)
+pkg upgrade                      upgrade installed packages
+pkg clean                        clean the package cache
+apt ...                          alias of pkg
+```
+
+Install as root (`su root`), or log in as root. Output uses apt style
+lines (`Reading package lists... Done`, `Get:1 lunix/main ...`,
+`Unpacking ...`, `Setting up ... done`). Installed files: `/bin/<cmd>`,
+`/usr/share/doc/<name>/README`, `/usr/share/doc/<name>/copyright`,
+`/usr/share/fortune/quotes.txt`. Package database: `/var/lib/pkg/list`,
+`/var/lib/pkg/status`, `/var/lib/pkg/info/<name>.list`, index in
+`/var/lib/pkg/lists/main`, sources in `/etc/pkg/sources.list`.
+The **Packages** desktop app does install / remove / update with the mouse
+or keys (`ENTER`/`I` install, `R` remove, `U` update), and needs the
+session user to be root.
 
 ### Shell (`lsh`)
 - Pipes `|`, redirection `>` `>>` `<`, comments `#`.
@@ -40,21 +91,19 @@ UI               318 x 212 window (TI-Nspire page), mouse or touchpad
 - Shell scripts: `sh hello.sh` (a demo script is in `/home/user`).
 - Tab completion for command names and file paths.
 - Command history with the up/down arrows.
-- 87 commands:
+- 91 commands (plus 7 more from installed packages):
 
-  `adduser base64 cat cd chmod chown cksum clear cls copy cp cut date del
-  deluser df dir dmesg du echo edit env exit export expr false file find
-  free grep halt head help hexdump history hostname id kill logout ls man
-  md md5sum mkdir mount mv neofetch nl passwd pkg poweroff printf ps pwd
-  rd reboot rev rm rmdir sed seq set setres sha256sum sh shutdown sort stat
-  su tac tail theme touch tr tree true type uname uniq unset uptime ver
-  wallpaper wc which who whoami`
+  `adduser apt base64 cat cd chmod chown cksum clear cls copy cp cut date
+  del deluser df dir dmesg du echo edit env exit export expr false file
+  find free grep halt head help hexdump history hostname id kill logout ls
+  lsblk man md md5sum mkdir mount mv neofetch nl passwd pkg poweroff printf
+  ps pwd rd reboot rev rm rmdir runlevel sed seq service set setres
+  sha256sum sh shutdown sort stat su tac tail theme touch tr tree true
+  type uname uniq unset uptime ver wallpaper wc which who whoami`
 
-- Package manager: `pkg install cowsay`, `pkg install fortune`
-  (run `su root` first).
-- `neofetch` prints the penguin and system info.
+- `neofetch` prints the penguin and system info (kernel, BIOS, packages).
 
-### Desktop (LDE 2.0)
+### Desktop (LDE 3.0)
 - **Window manager**: overlapping windows, focus, drag the title bar to
   move, drag the bottom-right corner to resize, minimize / maximize / close
   buttons, double-click a title bar to maximize.
@@ -89,6 +138,9 @@ UI               318 x 212 window (TI-Nspire page), mouse or touchpad
     window, uptime, processes), save disk image, change resolution, theme
     and wallpaper picker, format disk (root only), log out, reboot, power
     off.
+  - **Packages** - package manager with the mouse: list of repository
+    packages with version, section and installed marker; Install, Remove
+    and Update buttons; description and status line at the bottom.
 
 ### Themes and wallpapers
 Open **Settings > Theme & wallpaper** (key `A`), or use the Terminal:
@@ -217,8 +269,10 @@ become root (it asks for the root password).
 The OS is written in Lua 5.1 style so it runs on TI-Nspire OS 3.x.
 During development it is tested on a PC with a Lua VM and stubbed
 `on`, `platform`, `timer`, `var`, and `gc` objects. Those checks cover
-boot, login, permissions, pipes, `su`, `pkg`, windows, mouse drag,
-taskbar, menu, logout, reboot, poweroff, save and reload.
+POST, BIOS setup, bootloader, recovery mode, init services, login,
+permissions, pipes, `pkg` (install, dependencies, remove, upgrade,
+files), the Packages app, windows, mouse drag, taskbar, menu, logout,
+reboot, poweroff, disk image save and reload.
 
 It has **not** been run on real TI-Nspire hardware by the author. Issues
 with fonts, layout, or API behavior on a real calculator are welcome.

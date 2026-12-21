@@ -1,5 +1,5 @@
 --[[
-  Lunix 2.0 "Real Boy" - a Unix-like Linux distro in one TI-Nspire Lua file.
+  Lunix 3.0 "Big Tux" - a Unix-like Linux distro in one TI-Nspire Lua file.
 
   Run: paste into TI-Nspire Script Editor (or computer software), save the
   document (.tns), then send it to the calculator.
@@ -7,10 +7,16 @@
   Login accounts:  user / user    root / root
   The desktop has overlapping windows, a taskbar, a start menu, a login
   screen, a root filesystem with permissions, and a shell with pipes,
-  redirection, scripts, tab completion, and 87 commands.
+  redirection, scripts, tab completion, and 91 commands.
   Shell: ; | && || lists, pipes, redirection, $VAR and $?, ~ and * ? globs.
   Apps: Files, Editor, Calculator, Terminal, Paint, Snake, Monitor, Logs,
-  Settings (9 apps, 3 x 3 desktop grid).
+  Settings, Packages (10 apps).
+  Startup: Lunix BIOS (POST, memory test, BIOS setup saved in lnbios),
+  bootloader menu (normal / recovery / BIOS / reload disk image), kernel
+  boot log, init with services (udevd, syslogd, klogd), getty login.
+  Package manager: 'pkg' (and 'apt' alias) with a repository of 7 packages
+  (cowsay fortune hello factor primes tux matrix), dependencies, upgrade,
+  file manifests, and a Packages GUI app.
   Tools and formats follow real Unix/Linux projects: Linux /proc files and
   dmesg style, sysvinit /etc/inittab, GNU coreutils and util-linux commands
   (seq tr cut tac nl printf hexdump rev md5sum sha256sum cksum base64 expr),
@@ -27,7 +33,7 @@
   Settings and 'setres' change the resolution (auto, or custom WxH from
   250x185 to 476x316) and scale it to fit the real window.
   Disk image saves to TI variables lnosc, lnos1..lnos40 (max ~240 KB).
-  RAM file system budget: 64 MB.  Version 2.0 "Real Boy".
+  RAM file system budget: 64 MB.  Version 3.0 "Big Tux".
 ]]
 
 local RAM_LIMIT  = 64 * 1024 * 1024
@@ -327,7 +333,7 @@ end
 --//////// Kernel state ////////
 
 local K = {
-  version = "2.0.0-lunix",
+  version = "3.0.0-lunix",
   hostname = "nspire",
   session = { user = "root", uid = 0, home = "/root" },
   procs = {},
@@ -336,6 +342,31 @@ local K = {
   logs = {},
 }
 K.onKill = nil
+
+-- BIOS (firmware) settings. Stored in the TI variable "lnbios" like CMOS.
+local BIOS = { quick = false, memtest = true, bootmenu = true, defboot = "normal" }
+local BIOS_VAR = "lnbios"
+
+local function biosLoad()
+  BIOS.quick, BIOS.memtest, BIOS.bootmenu, BIOS.defboot = false, true, true, "normal"
+  local s = var.recall(BIOS_VAR)
+  if type(s) ~= "string" then return end
+  for line in string.gmatch(s, "[^%r%n]+") do
+    local k, v = string.match(line, "^(%w+)=(.*)$")
+    if k == "quick" then BIOS.quick = (v == "1")
+    elseif k == "memtest" then BIOS.memtest = (v ~= "0")
+    elseif k == "bootmenu" then BIOS.bootmenu = (v ~= "0")
+    elseif k == "defboot" and (v == "normal" or v == "recovery") then BIOS.defboot = v
+    end
+  end
+end
+
+local function biosSave()
+  var.store(BIOS_VAR, "quick=" .. (BIOS.quick and "1" or "0")
+    .. "\nmemtest=" .. (BIOS.memtest and "1" or "0")
+    .. "\nbootmenu=" .. (BIOS.bootmenu and "1" or "0")
+    .. "\ndefboot=" .. BIOS.defboot .. "\n")
+end
 
 local function klog(msg)
   K.logs[#K.logs + 1] = string.format("[%6.3f] %s", uptimeMs() / 1000, msg)
@@ -1038,6 +1069,7 @@ local appList, appById = {}, {}
 local pushLines -- forward, set by the Terminal app
 local SH -- forward, set by the shell
 local modeStr -- forward, set by the shell
+local SysUI = {} -- BIOS screens, boot chain and the Packages app helpers
 
 local function defApp(t)
   appList[#appList + 1] = t
@@ -3126,11 +3158,13 @@ defcmd("neofetch", "show system info with logo", "neofetch", function(args, stdi
     "   ___",
     "  /   \\     " .. ctx.user .. "@" .. K.hostname,
     " | o o |    ---------------",
-    " |  ^  |    OS: Lunix 2.0 (Real Boy)",
+    " |  ^  |    OS: Lunix 3.0 (Big Tux)",
     " | \\_/ |    Kernel: " .. K.version,
     "  \\___/     Uptime: " .. fmtClock(uptimeSec()),
-    "  /|_|\\     Shell: lsh 2.0",
-    "            Desktop: LDE 2.0",
+    "  /|_|\\     Shell: lsh 3.0",
+    "            Desktop: LDE 3.0",
+    "            BIOS: Lunix BIOS 3.0",
+    "            Packages: " .. (function() local n = 0 for _ in pairs(SH.installed) do n = n + 1 end return n end)() .. " (pkg)",
     "            Memory: " .. kb .. " KB / 64 MB",
   }
   return table.concat(lines, "\n") .. "\n"
@@ -3144,79 +3178,142 @@ defcmd("which", "show where a command lives", "which cmd", function(args, stdin,
   return ""
 end)
 
--- packages
-local PKGS = {
-  cowsay = { ver = "1.0", desc = "a cow says your text" },
-  fortune = { ver = "1.0", desc = "prints a random saying" },
+--//////// Package repository and package manager (pkg / apt) ////////
+
+local FORTUNES
+local REPO = {
+  cowsay = { ver = "1.0", section = "games", size = 2140, deps = {}, cmds = { "cowsay" }, desc = "configurable speaking cow" },
+  fortune = { ver = "1.1", section = "games", size = 1680, deps = {}, cmds = { "fortune" }, desc = "prints a random epigram" },
+  hello = { ver = "1.0", section = "misc", size = 520, deps = {}, cmds = { "hello" }, desc = "GNU hello, prints a greeting" },
+  factor = { ver = "1.0", section = "math", size = 940, deps = {}, cmds = { "factor" }, desc = "factor numbers into primes" },
+  primes = { ver = "1.0", section = "math", size = 760, deps = { "factor" }, cmds = { "primes" }, desc = "list the prime numbers up to N" },
+  tux = { ver = "1.0", section = "misc", size = 1500, deps = {}, cmds = { "tux" }, desc = "print Tux the penguin" },
+  matrix = { ver = "1.0", section = "games", size = 1100, deps = {}, cmds = { "matrix" }, desc = "falling green code screen" },
 }
+local REPO_ORDER = { "cowsay", "fortune", "hello", "factor", "primes", "tux", "matrix" }
+
+local PKG_TUX = {
+  "      .--.          ",
+  "     |o_o |         ",
+  "     |:_/ |         ",
+  "    //   \\ \\        ",
+  "   (|     | )       ",
+  "  /'\\_   _/`\\       ",
+  "  \\___)=(___/       ",
+}
+
+local function pkgReadFile(path)
+  local old = FS.uid
+  FS.uid = 0
+  local t = fs.read(path) or ""
+  FS.uid = old
+  return t
+end
+
+local function pkgWriteFile(path, data, mode)
+  local old = FS.uid
+  FS.uid = 0
+  local dir = parentPath(path)
+  if dir and dir ~= "/" and not fs.isdir(dir) then
+    local cur = ""
+    for seg in string.gmatch(dir, "[^/]+") do
+      cur = cur .. "/" .. seg
+      if not FS.nodes[cur] then fs.mkdir(cur, M755) end
+    end
+  end
+  local ok, err = fs.write(path, data)
+  if ok and mode then fs.chmod(path, mode) end
+  FS.uid = old
+  return ok, err
+end
+
+local function pkgRemoveFile(path)
+  local old = FS.uid
+  FS.uid = 0
+  local n = FS.nodes[path]
+  if n and not n.d then FS.used = FS.used - #(n.data or ""); FS.nodes[path] = nil; FS.dirty = true end
+  FS.uid = old
+end
+
+local function pkgFileSpecs(name)
+  local p = REPO[name]
+  local list = {}
+  for c = 1, #p.cmds do
+    list[#list + 1] = { path = "/bin/" .. p.cmds[c], mode = M755, data = "#!/bin/sh\n# " .. p.cmds[c] .. " - Lunix package " .. name .. " " .. p.ver .. " (built into lsh)\n" }
+  end
+  list[#list + 1] = { path = "/usr/share/doc/" .. name .. "/README", mode = M644, data = name .. " " .. p.ver .. " - " .. p.desc .. "\n\nSection: " .. p.section .. "\nPart of the Lunix package repository (lunix/main).\n" }
+  list[#list + 1] = { path = "/usr/share/doc/" .. name .. "/copyright", mode = M644, data = "Lunix package " .. name .. " " .. p.ver .. "\nFree to use and share with Lunix.\n" }
+  if name == "fortune" then
+    list[#list + 1] = { path = "/usr/share/fortune/quotes.txt", mode = M644, data = table.concat(FORTUNES, "\n") .. "\n" }
+  end
+  return list
+end
+
+local function pkgUnpack(name)
+  local files = pkgFileSpecs(name)
+  local paths = {}
+  for i = 1, #files do
+    pkgWriteFile(files[i].path, files[i].data, files[i].mode)
+    paths[#paths + 1] = files[i].path
+  end
+  pkgWriteFile("/var/lib/pkg/info/" .. name .. ".list", table.concat(paths, "\n") .. "\n", M644)
+end
+
+local function pkgErase(name)
+  local txt = pkgReadFile("/var/lib/pkg/info/" .. name .. ".list")
+  local dirs = {}
+  for line in string.gmatch(txt, "[^\r\n]+") do
+    local l = trim(line)
+    if l ~= "" then
+      pkgRemoveFile(l)
+      local d = parentPath(l)
+      if d and string.sub(d, 1, 15) == "/usr/share/doc/" then dirs[d] = true end
+    end
+  end
+  for d in pairs(dirs) do
+    local old = FS.uid
+    FS.uid = 0
+    if FS.nodes[d] then FS.nodes[d] = nil end
+    FS.uid = old
+  end
+  pkgRemoveFile("/var/lib/pkg/info/" .. name .. ".list")
+end
+
+local function pkgSaveDB()
+  local names = {}
+  for k in pairs(SH.installed) do names[#names + 1] = k end
+  table.sort(names)
+  local listLines, stLines = {}, {}
+  for i = 1, #names do
+    local n = names[i]
+    listLines[#listLines + 1] = n
+    stLines[#stLines + 1] = n .. "\t" .. (SH.ver[n] or (REPO[n] and REPO[n].ver) or "1.0")
+  end
+  pkgWriteFile("/var/lib/pkg/list", #listLines > 0 and (table.concat(listLines, "\n") .. "\n") or "", M644)
+  pkgWriteFile("/var/lib/pkg/status", #stLines > 0 and (table.concat(stLines, "\n") .. "\n") or "", M644)
+  fsSave()
+end
 
 local function loadPkgs()
   SH.installed = {}
-  local old = FS.uid
-  FS.uid = 0
-  local txt = fs.read("/var/lib/pkg/list") or ""
-  FS.uid = old
-  for line in string.gmatch(txt, "[^\r\n]+") do SH.installed[line] = true end
+  SH.ver = {}
+  local txt = pkgReadFile("/var/lib/pkg/list")
+  for line in string.gmatch(txt, "[^\r\n]+") do
+    local n = trim(line)
+    if n ~= "" then SH.installed[n] = true end
+  end
+  local st = pkgReadFile("/var/lib/pkg/status")
+  for line in string.gmatch(st, "[^\r\n]+") do
+    local n, v = string.match(line, "^(%S+)%s+(%S+)$")
+    if n then SH.ver[n] = v end
+  end
+  for n in pairs(SH.installed) do
+    if not SH.ver[n] then SH.ver[n] = "1.0" end
+  end
 end
 SH.loadPkgs = loadPkgs
 
-defcmd("pkg", "package manager", "pkg list|install|remove NAME", function(args, stdin, ctx)
-  local sub = args[1] or "list"
-  local name = args[2]
-  local function saveList()
-    local names = {}
-    for k in pairs(SH.installed) do names[#names + 1] = k end
-    table.sort(names)
-    local old = FS.uid
-    FS.uid = 0
-    fs.write("/var/lib/pkg/list", table.concat(names, "\n") .. (#names > 0 and "\n" or ""))
-    FS.uid = old
-    fsSave()
-  end
-  if sub == "list" or sub == "search" then
-    local res = { "Name      Version  Status    Description" }
-    local names = {}
-    for k in pairs(PKGS) do names[#names + 1] = k end
-    table.sort(names)
-    for i = 1, #names do
-      local n = names[i]
-      res[#res + 1] = string.format("%-9s %-8s %-9s %s", n, PKGS[n].ver, SH.installed[n] and "installed" or "available", PKGS[n].desc)
-    end
-    return outOrEmpty(res)
-  elseif sub == "update" then
-    return "pkg: package lists are up to date\n"
-  elseif sub == "install" then
-    if ctx.uid ~= 0 then return "pkg: error: you need root (try 'su root')\n" end
-    local p = name and PKGS[name]
-    if not p then return "pkg: unknown package: " .. tostring(name or "") .. "\n" end
-    if SH.installed[name] then return "pkg: " .. name .. " is already installed\n" end
-    local old = FS.uid
-    FS.uid = 0
-    local ok, err = fs.write("/bin/" .. name, "#!/bin/sh\n# " .. name .. " (Lunix package " .. p.ver .. ")\n")
-    if ok then fs.chmod("/bin/" .. name, M755) end
-    FS.uid = old
-    if not ok then return "pkg: " .. fsErr(err) .. "\n" end
-    SH.installed[name] = true
-    saveList()
-    return "Setting up " .. name .. " (" .. p.ver .. ") ... done\n"
-  elseif sub == "remove" then
-    if ctx.uid ~= 0 then return "pkg: error: you need root (try 'su root')\n" end
-    if not name or not SH.installed[name] then return "pkg: " .. tostring(name or "") .. " is not installed\n" end
-    local old = FS.uid
-    FS.uid = 0
-    local node = FS.nodes["/bin/" .. name]
-    if node then FS.used = FS.used - #node.data end
-    FS.nodes["/bin/" .. name] = nil
-    FS.dirty = true
-    FS.uid = old
-    SH.installed[name] = nil
-    saveList()
-    return "Removing " .. name .. " ... done\n"
-  end
-  return "pkg: usage: pkg list | install NAME | remove NAME\n"
-end)
-
-local FORTUNES = {
+FORTUNES = {
   "Talk is cheap. Show me the code.",
   "Given enough eyeballs, all bugs are shallow.",
   "Unix is user friendly. It is just picky about its friends.",
@@ -3224,10 +3321,225 @@ local FORTUNES = {
   "Keep it simple, stupid.",
   "On a clear disk you can seek forever.",
   "Never trust a computer you cannot lift.",
+  "Premature optimization is the root of all evil.",
 }
 
+local function pkgMain(args, stdin, ctx)
+  local sub = args[1] or "list"
+  local function needRoot()
+    if ctx.uid ~= 0 then
+      return "E: Could not open lock file /var/lib/pkg/lock - open (13: Permission denied)\nE: Are you root? (try 'su root')\n"
+    end
+  end
+  local function pkgNames(filter)
+    local res = {}
+    for i = 1, #REPO_ORDER do
+      local n = REPO_ORDER[i]
+      if filter == "installed" then
+        if SH.installed[n] then res[#res + 1] = n end
+      elseif filter == "available" then
+        if not SH.installed[n] then res[#res + 1] = n end
+      else
+        res[#res + 1] = n
+      end
+    end
+    return res
+  end
+  local function repoTotal(names)
+    local t = 0
+    for i = 1, #names do t = t + REPO[names[i]].size end
+    return t
+  end
+  if sub == "list" then
+    local which = args[2]
+    local res = { "Name      Version  Status     Description" }
+    local names = pkgNames(which == "--installed" and "installed" or (which == "--available" and "available" or "all"))
+    for i = 1, #names do
+      local n = names[i]
+      res[#res + 1] = string.format("%-9s %-8s %-10s %s", n, SH.ver[n] or REPO[n].ver, SH.installed[n] and "installed" or "available", REPO[n].desc)
+    end
+    return outOrEmpty(res)
+  elseif sub == "search" then
+    local q = string.lower(args[2] or "")
+    if q == "" then return "E: You must give at least one search pattern\n" end
+    local res = {}
+    for i = 1, #REPO_ORDER do
+      local n = REPO_ORDER[i]
+      if string.find(string.lower(n), q, 1, true) or string.find(string.lower(REPO[n].desc), q, 1, true) or string.find(REPO[n].section, q, 1, true) then
+        res[#res + 1] = n .. "/" .. REPO[n].section .. " " .. (SH.ver[n] or REPO[n].ver) .. (SH.installed[n] and " [installed]" or "")
+        res[#res + 1] = "  " .. REPO[n].desc
+      end
+    end
+    if #res == 0 then return "" end
+    return outOrEmpty(res)
+  elseif sub == "info" or sub == "show" then
+    local n = args[2]
+    local p = n and REPO[n]
+    if not p then return "E: No packages found\n" end
+    local deps = #p.deps > 0 and table.concat(p.deps, ", ") or ""
+    return table.concat({
+      "Package: " .. n,
+      "Version: " .. (SH.ver[n] or p.ver),
+      "Priority: optional",
+      "Section: " .. p.section,
+      "Maintainer: Lunix Project <packages@lunix.local>",
+      "Installed-Size: " .. sizeStr(p.size),
+      "Depends: " .. (deps ~= "" and deps or "<none>"),
+      "Download-Size: " .. sizeStr(p.size),
+      "Description: " .. p.desc,
+      "Status: " .. (SH.installed[n] and "install ok installed" or "not installed"),
+    }, "\n") .. "\n"
+  elseif sub == "files" then
+    local n = args[2]
+    if not n or not REPO[n] then return "E: No packages found\n" end
+    local res = {}
+    if SH.installed[n] then
+      local txt = pkgReadFile("/var/lib/pkg/info/" .. n .. ".list")
+      for line in string.gmatch(txt, "[^\r\n]+") do
+        local l = trim(line)
+        if l ~= "" then res[#res + 1] = l end
+      end
+    else
+      local specs = pkgFileSpecs(n)
+      for i = 1, #specs do res[#res + 1] = specs[i].path end
+    end
+    return outOrEmpty(res)
+  elseif sub == "update" then
+    local lines = { "Get:1 lunix/main InRelease [2.0 kB]", "Get:2 lunix/main main index [1.4 kB]" }
+    local idx = {}
+    for i = 1, #REPO_ORDER do
+      local n = REPO_ORDER[i]
+      idx[#idx + 1] = n .. "\t" .. REPO[n].ver .. "\t" .. REPO[n].size .. "\t" .. REPO[n].section .. "\t" .. REPO[n].desc
+    end
+    pkgWriteFile("/var/lib/pkg/lists/main", table.concat(idx, "\n") .. "\n", M644)
+    fsSave()
+    lines[#lines + 1] = "Fetched 3.4 kB in 0s (0 B/s)"
+    lines[#lines + 1] = "Reading package lists... Done"
+    return outOrEmpty(lines)
+  elseif sub == "install" then
+    local r = needRoot()
+    if r then return r end
+    local req = {}
+    for i = 2, #args do req[#req + 1] = args[i] end
+    if #req == 0 then return "pkg: install needs a package name\n" end
+    for i = 1, #req do
+      if not REPO[req[i]] then return "E: Unable to locate package " .. req[i] .. "\n" end
+    end
+    local todo, seen = {}, {}
+    local function addDeps(n)
+      local p = REPO[n]
+      for d = 1, #p.deps do
+        local dn = p.deps[d]
+        if not SH.installed[dn] and not seen[dn] then
+          seen[dn] = true
+          addDeps(dn)
+          todo[#todo + 1] = dn
+        end
+      end
+    end
+    for i = 1, #req do
+      local n = req[i]
+      if not SH.installed[n] and not seen[n] then
+        seen[n] = true
+        addDeps(n)
+        todo[#todo + 1] = n
+      end
+    end
+    if #todo == 0 then
+      return req[1] .. " is already the newest version (" .. (SH.ver[req[1]] or REPO[req[1]].ver) .. ").\n0 upgraded, 0 newly installed, 0 to remove.\n"
+    end
+    local res = { "Reading package lists... Done", "Building dependency tree... Done", "The following NEW packages will be installed:" }
+    res[#res + 1] = "  " .. table.concat(todo, " ")
+    res[#res + 1] = "0 upgraded, " .. #todo .. " newly installed, 0 to remove."
+    res[#res + 1] = "Need to get " .. sizeStr(repoTotal(todo)) .. " of archives."
+    for i = 1, #todo do
+      local n = todo[i]
+      res[#res + 1] = "Get:" .. i .. " lunix/main " .. n .. " " .. REPO[n].ver .. " [" .. sizeStr(REPO[n].size) .. "]"
+    end
+    for i = 1, #todo do
+      local n = todo[i]
+      res[#res + 1] = "Unpacking " .. n .. " (" .. REPO[n].ver .. ") ..."
+      pkgUnpack(n)
+      SH.installed[n] = true
+      SH.ver[n] = REPO[n].ver
+      klog("pkg: installed " .. n .. " " .. REPO[n].ver)
+    end
+    for i = 1, #todo do res[#res + 1] = "Setting up " .. todo[i] .. " (" .. REPO[todo[i]].ver .. ") ... done" end
+    pkgSaveDB()
+    return outOrEmpty(res)
+  elseif sub == "remove" or sub == "purge" then
+    local r = needRoot()
+    if r then return r end
+    local n = args[2]
+    if not n or not SH.installed[n] then return "E: Package '" .. tostring(n or "") .. "' is not installed\n" end
+    for k in pairs(SH.installed) do
+      local p = REPO[k]
+      if p then
+        for d = 1, #p.deps do
+          if p.deps[d] == n then return "E: Removing '" .. n .. "' would break '" .. k .. "', remove it first\n" end
+        end
+      end
+    end
+    local res = { "Reading package lists... Done", "Building dependency tree... Done", "The following packages will be REMOVED:", "  " .. n, "0 upgraded, 0 newly installed, 1 to remove." }
+    pkgErase(n)
+    SH.installed[n] = nil
+    SH.ver[n] = nil
+    klog("pkg: removed " .. n)
+    res[#res + 1] = "Removing " .. n .. " ... done"
+    pkgSaveDB()
+    return outOrEmpty(res)
+  elseif sub == "upgrade" then
+    local r = needRoot()
+    if r then return r end
+    local up = {}
+    for i = 1, #REPO_ORDER do
+      local n = REPO_ORDER[i]
+      if SH.installed[n] and SH.ver[n] ~= REPO[n].ver then up[#up + 1] = n end
+    end
+    local res = { "Reading package lists... Done", "Building dependency tree... Done", "Calculating upgrade... Done" }
+    if #up == 0 then
+      res[#res + 1] = "0 upgraded, 0 newly installed, 0 to remove."
+      return outOrEmpty(res)
+    end
+    res[#res + 1] = "The following packages will be upgraded:"
+    local prep = {}
+    for i = 1, #up do
+      local n = up[i]
+      res[#res + 1] = "  " .. n .. " (" .. SH.ver[n] .. " -> " .. REPO[n].ver .. ")"
+      prep[#prep + 1] = "Preparing to unpack .../" .. n .. " " .. REPO[n].ver .. " ..."
+      pkgUnpack(n)
+      SH.ver[n] = REPO[n].ver
+      klog("pkg: upgraded " .. n .. " to " .. REPO[n].ver)
+    end
+    res[#res + 1] = #up .. " upgraded, 0 newly installed, 0 to remove."
+    for i = 1, #prep do res[#res + 1] = prep[i] end
+    for i = 1, #up do
+      local n = up[i]
+      res[#res + 1] = "Setting up " .. n .. " (" .. REPO[n].ver .. ") ... done"
+    end
+    pkgSaveDB()
+    return outOrEmpty(res)
+  elseif sub == "clean" or sub == "autoclean" then
+    return "Cleaning package cache ... 0 archives removed.\n"
+  end
+  return "pkg: usage: pkg list [installed|available] | search TEXT | info NAME | files NAME\n            install NAME... | remove NAME | upgrade | update | clean\n"
+end
+
+defcmd("pkg", "package manager", "pkg list|search|info|files|install|remove|upgrade|update|clean", pkgMain)
+defcmd("apt", "package manager (alias of pkg)", "apt ...", pkgMain)
+SH.repo = REPO
+SH.repoOrder = REPO_ORDER
+SH.pkgRun = pkgMain
+
 defcmd("fortune", "print a random saying", "fortune", function(args, stdin, ctx)
-  return FORTUNES[math.random(1, #FORTUNES)] .. "\n"
+  local txt = pkgReadFile("/usr/share/fortune/quotes.txt")
+  local list = {}
+  for line in string.gmatch(txt, "[^\r\n]+") do
+    local l = trim(line)
+    if l ~= "" then list[#list + 1] = l end
+  end
+  if #list == 0 then list = FORTUNES end
+  return list[math.random(1, #list)] .. "\n"
 end, true)
 
 defcmd("cowsay", "a cow says your text", "cowsay text...", function(args, stdin, ctx)
@@ -3239,6 +3551,78 @@ defcmd("cowsay", "a cow says your text", "cowsay text...", function(args, stdin,
   local lines = { top, "< " .. msg .. " >", bot, "        \\   ^__^", "         \\  (oo)\\_______", "            (__)\\       )\\/\\", "                ||----w |", "                ||     ||" }
   return table.concat(lines, "\n") .. "\n"
 end, true)
+
+defcmd("hello", "print a friendly greeting", "hello", function(args, stdin, ctx)
+  return "Hello, world!\n"
+end, true)
+
+defcmd("factor", "factor numbers into primes", "factor NUMBER...", function(args, stdin, ctx)
+  if #args == 0 then return "factor: missing number\n" end
+  local res = {}
+  for i = 1, #args do
+    local n = tonumber(args[i])
+    if not n or n < 1 or n ~= floor(n) or n > 99999999 then
+      res[#res + 1] = "factor: '" .. args[i] .. "' is not a valid positive integer"
+    else
+      local n0 = floor(n)
+      local parts = {}
+      if n0 == 1 then parts[1] = "1"
+      else
+        local m, d = n0, 2
+        while d * d <= m do
+          while m % d == 0 do parts[#parts + 1] = d; m = floor(m / d) end
+          d = d + 1
+        end
+        if m > 1 then parts[#parts + 1] = m end
+      end
+      res[#res + 1] = n0 .. ": " .. table.concat(parts, " ")
+    end
+  end
+  return outOrEmpty(res)
+end, true)
+
+defcmd("primes", "list prime numbers up to N", "primes [LIMIT]", function(args, stdin, ctx)
+  local n = tonumber(args[1] or "100")
+  if not n or n < 2 or n ~= floor(n) then return "primes: bad limit\n" end
+  n = floor(n)
+  if n > 5000 then n = 5000 end
+  local sieve = {}
+  for i = 2, n do sieve[i] = true end
+  local i = 2
+  while i * i <= n do
+    if sieve[i] then
+      for j = i * i, n, i do sieve[j] = false end
+    end
+    i = i + 1
+  end
+  local res = {}
+  for k = 2, n do if sieve[k] then res[#res + 1] = k end end
+  return outOrEmpty(res)
+end, true)
+
+defcmd("tux", "print Tux the penguin", "tux", function(args, stdin, ctx)
+  return table.concat(PKG_TUX, "\n") .. "\n"
+end, true)
+
+defcmd("matrix", "falling green code screen", "matrix [lines]", function(args, stdin, ctx)
+  local n = tonumber(args[1] or "14")
+  if not n or n < 1 then n = 14 end
+  n = floor(n)
+  if n > 40 then n = 40 end
+  local res = {}
+  for l = 1, n do
+    local row = {}
+    for c = 1, 44 do
+      local r = math.random(1, 10)
+      if r <= 4 then row[#row + 1] = "0"
+      elseif r <= 8 then row[#row + 1] = "1"
+      else row[#row + 1] = " " end
+    end
+    res[#res + 1] = table.concat(row)
+  end
+  return outOrEmpty(res)
+end, true)
+
 
 defcmd("sh", "run a shell script", "sh script.sh", function(args, stdin, ctx)
   local file = args[1]
@@ -3282,7 +3666,10 @@ defcmd("logout", "end the desktop session", "logout", function(args, stdin, ctx)
   return "", { action = "logout" }
 end)
 
-defcmd("reboot", "restart the computer", "reboot", function(args, stdin, ctx)
+defcmd("reboot", "restart the computer", "reboot [bios|recovery]", function(args, stdin, ctx)
+  local a = args[1]
+  if a == "bios" or a == "setup" then return "", { action = "reboot-bios" } end
+  if a == "recovery" then return "", { action = "reboot-recovery" } end
   return "", { action = "reboot" }
 end)
 
@@ -3300,12 +3687,102 @@ defcmd("shutdown", "shut down the computer", "shutdown", function(args, stdin, c
   return "", { action = "poweroff" }
 end)
 
+--//////// System services (init scripts) ////////
+
+local SERVICES = { "udevd", "syslogd", "klogd" }
+local SVC_DESC = { udevd = "device manager", syslogd = "system logger", klogd = "kernel log daemon" }
+
+local function svcFind(name)
+  for pid, p in pairs(K.procs) do
+    if p.svc == name then return pid end
+  end
+  return nil
+end
+
+local function svcStart(name)
+  if svcFind(name) then return false end
+  local pid = spawn(name, "/sbin/" .. name, "root", 0)
+  K.procs[pid].svc = name
+  klog("init: started service " .. name)
+  return true
+end
+
+local function svcStop(name)
+  local pid = svcFind(name)
+  if not pid then return false end
+  K.procs[pid] = nil
+  klog("init: stopped service " .. name)
+  return true
+end
+
+SH.svcStart = svcStart
+SH.svcStop = svcStop
+SH.svcFind = svcFind
+
+defcmd("service", "start, stop or list system services", "service [--status-all | NAME start|stop|restart|status]", function(args, stdin, ctx)
+  local a1, a2 = args[1], args[2]
+  if not a1 or a1 == "--status-all" or a1 == "list" then
+    local res = {}
+    for i = 1, #SERVICES do
+      local n = SERVICES[i]
+      res[#res + 1] = string.format("%-8s %-6s %s", n, svcFind(n) and "[ + ]" or "[ - ]", SVC_DESC[n] or "")
+    end
+    return outOrEmpty(res)
+  end
+  local known = false
+  for i = 1, #SERVICES do if SERVICES[i] == a1 then known = true end end
+  if not known then return "service: unknown service: " .. a1 .. "\n" end
+  local act = a2 or "status"
+  if act == "status" then
+    local pid = svcFind(a1)
+    if pid then return a1 .. ": running (pid " .. pid .. ")\n" end
+    return a1 .. ": stopped\n"
+  elseif act == "start" then
+    if svcFind(a1) then return a1 .. ": already running (pid " .. svcFind(a1) .. ")\n" end
+    if ctx.uid ~= 0 then return "service: need root (try 'su root')\n" end
+    svcStart(a1)
+    return "Starting " .. a1 .. " ... done\n"
+  elseif act == "stop" then
+    if ctx.uid ~= 0 then return "service: need root (try 'su root')\n" end
+    if not svcStop(a1) then return a1 .. ": not running\n" end
+    return "Stopping " .. a1 .. " ... done\n"
+  elseif act == "restart" then
+    if ctx.uid ~= 0 then return "service: need root (try 'su root')\n" end
+    svcStop(a1)
+    svcStart(a1)
+    return "Restarting " .. a1 .. " ... done\n"
+  end
+  return "service: usage: service NAME start|stop|restart|status\n"
+end)
+
+defcmd("runlevel", "show the current runlevel", "runlevel", function(args, stdin, ctx)
+  return "N 3\n"
+end)
+
+defcmd("lsblk", "list block devices and the disk image", "lsblk", function(args, stdin, ctx)
+  local kb = floor(FS.persisted / 1024 + 0.5)
+  local chunks = ceil(FS.persisted / DISK_CHUNK)
+  if chunks > MAX_CHUNKS then chunks = MAX_CHUNKS end
+  return table.concat({
+    "NAME    TYPE   SIZE    MOUNTPOINT",
+    "ram0    disk   65536K  (RAM disk, 64 MB)",
+    string.format("ram0p1  part   %5dK  /  [lnosc + %d chunks]", kb, chunks),
+    "proc    proc   0       /proc",
+    "tmpfs   tmpfs  65536K  /tmp",
+  }, "\n") .. "\n"
+end)
+
 --//////// Default file system image ////////
 
 local README = table.concat({
-  "Welcome to Lunix 2.0 (Real Boy) - a Unix-like Linux distro for TI-Nspire.",
+  "Welcome to Lunix 3.0 (Big Tux) - a Unix-like Linux distro for TI-Nspire.",
   "",
   "Accounts:  user / user     root / root",
+  "",
+  "Startup: power on runs the Lunix BIOS (POST and memory test).",
+  "Press B or DEL during POST for BIOS setup, ESC for the boot menu.",
+  "BIOS settings are saved in the TI variable lnbios.",
+  "The bootloader can start normal mode or recovery mode (root shell).",
   "",
   "Desktop: click an icon to select, click again to open. Drag a title bar",
   "to move a window, drag the bottom-right corner to resize. Use the panel",
@@ -3313,11 +3790,19 @@ local README = table.concat({
   "X close. ESC on the desktop opens the menu.",
   "",
   "Shell (Terminal): 'help' lists commands. It has pipes |, redirection",
-  "> and >>, ; and shell scripts: sh hello.sh",
+  "> and >>, && and ||, globs * ?, ~, ; and shell scripts: sh hello.sh",
   "",
-  "File system: /bin /dev /etc /home /proc /tmp /usr /var.",
+  "Packages: 'pkg list' shows the repository. As root: 'pkg install hello',",
+  "'pkg install primes' (pulls the factor package too), 'pkg remove',",
+  "'pkg upgrade', 'pkg update', 'pkg search', 'pkg info', 'pkg files'.",
+  "The Packages app in the desktop does the same with the mouse.",
+  "",
+  "Services: 'service --status-all' lists udevd, syslogd and klogd.",
+  "As root: 'service syslogd stop', 'service syslogd start'.",
+  "",
+  "File system: /bin /dev /etc /home /proc /sbin /tmp /usr /var.",
   "Files have Unix permissions. 'su root' needs the root password.",
-  "'pkg install cowsay' or 'pkg install fortune' as root.",
+  "'reboot bios' opens BIOS setup, 'reboot recovery' boots to a root shell.",
   "",
   "Disk image saves to TI variables lnosc, lnos1..lnos40 (max ~240 KB).",
   "File system lives in RAM up to 64 MB.",
@@ -3330,9 +3815,10 @@ fsFormat = function()
   FS.used = 0
   FS.nodes["/"] = { d = true, mode = M755, uid = 0, gid = 0 }
   local dirs = {
-    "/bin", "/dev", "/etc", "/home", "/home/user", "/home/user/Documents",
-    "/mnt", "/proc", "/root", "/tmp", "/usr", "/usr/bin", "/usr/share",
-    "/usr/share/doc", "/var", "/var/log", "/var/lib", "/var/lib/pkg", "/var/tmp",
+    "/bin", "/dev", "/etc", "/etc/pkg", "/home", "/home/user", "/home/user/Documents",
+    "/mnt", "/proc", "/root", "/sbin", "/tmp", "/usr", "/usr/bin", "/usr/share",
+    "/usr/share/doc", "/var", "/var/log", "/var/lib", "/var/lib/pkg", "/var/lib/pkg/info",
+    "/var/lib/pkg/lists", "/var/tmp",
   }
   for i = 1, #dirs do
     local p = dirs[i]
@@ -3344,10 +3830,10 @@ fsFormat = function()
     FS.nodes[path] = { d = false, data = data, mode = mode or M644, uid = uid, gid = uid }
     FS.used = FS.used + #data
   end
-  put("/etc/os-release", "NAME=\"Lunix\"\nVERSION=\"2.0 (Real Boy)\"\nID=lunix\nPRETTY_NAME=\"Lunix 2.0\"\n")
+  put("/etc/os-release", "NAME=\"Lunix\"\nVERSION=\"3.0 (Big Tux)\"\nID=lunix\nPRETTY_NAME=\"Lunix 3.0\"\n")
   put("/etc/hostname", "nspire\n")
-  put("/etc/issue", "Lunix 2.0 (Real Boy)  nspire tty1\n")
-  put("/etc/motd", "Welcome to Lunix 2.0 (Real Boy)!\n\n * Docs: /usr/share/doc/readme.txt\n * Type 'help' for shell commands\n")
+  put("/etc/issue", "Lunix 3.0 (Big Tux)  nspire tty1\n")
+  put("/etc/motd", "Welcome to Lunix 3.0 (Big Tux)!\n\n * Docs: /usr/share/doc/readme.txt\n * Type 'help' for shell commands\n")
   put("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:Lunix User:/home/user:/bin/sh\n")
   put("/etc/shadow", "root:" .. hashPw("root") .. "\nuser:" .. hashPw("user") .. "\n", M600)
   put("/etc/group", "root:x:0:\nuser:x:1000:\n")
@@ -3359,7 +3845,11 @@ fsFormat = function()
   put("/etc/nsswitch.conf", "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n")
   put("/etc/lde.conf", "resolution=auto\ntheme=mint\nwallpaper=aurora\n")
   put("/var/lib/pkg/list", "")
+  put("/var/lib/pkg/status", "")
+  put("/var/lib/pkg/lists/main", "")
+  put("/etc/pkg/sources.list", "# Lunix package sources\ndeb lunix main\n")
   put("/var/log/messages", "")
+  put("/var/log/pkg.log", "")
   put("/proc/version", "", M444)
   put("/proc/cpuinfo", "", M444)
   put("/proc/meminfo", "", M444)
@@ -3975,7 +4465,7 @@ defApp({
       input = "", hist = {}, hpos = 1, lines = {}, ask = nil, status = "0",
     }
     st.env.__status = "0"
-    pushLines(st, fs.read("/etc/motd") or "Lunix 2.0")
+    pushLines(st, fs.read("/etc/motd") or "Lunix 3.0")
     pushLines(st, "Shell: type 'help' for commands.")
     return st
   end,
@@ -4727,7 +5217,7 @@ defApp({
   end,
   draw = function(gc, st, x, y, w, h)
     fill(gc, C.panel, x, y, w, h)
-    text(gc, C.white, "Lunix 2.0 (Real Boy)", x + 10, y + 3, "b", 11)
+    text(gc, C.white, "Lunix 3.0 (Big Tux)", x + 10, y + 3, "b", 11)
     local files, dirs, nproc = 0, 0, 0
     for _, n in pairs(FS.nodes) do
       if n.d then dirs = dirs + 1 else files = files + 1 end
@@ -4735,7 +5225,7 @@ defApp({
     for _ in pairs(K.procs) do nproc = nproc + 1 end
     local nusers = #userRows()
     local lines = {
-      "Kernel " .. K.version .. "  Lua " .. _VERSION .. "  LDE 2.0",
+      "Kernel " .. K.version .. "  Lua " .. _VERSION .. "  LDE 3.0",
       K.session.user .. "@" .. K.hostname .. " (" .. (FS.uid == 0 and "root" or "user") .. ")  mem " .. string.format("%.0f", luaMemKB()) .. " KB",
       "Disk " .. sizeStr(FS.used) .. " / " .. sizeStr(FS.limit) .. "  " .. files .. " files  " .. dirs .. " dirs",
       "Image " .. sizeStr(FS.persisted) .. " / " .. sizeStr(MAX_CHUNKS * DISK_CHUNK) .. "  ps " .. nproc .. "  users " .. nusers,
@@ -4812,15 +5302,161 @@ defApp({
   end,
 })
 
+--//////// Packages app (GUI package manager) ////////
+
+SysUI.PKGAPP_ROW = 13
+
+function SysUI.pkgAppState()
+  return { sel = 1, msg = "", msgBad = false }
+end
+
+function SysUI.pkgAppRects(w, h)
+  local list = SH.repoOrder or {}
+  local rows = {}
+  for i = 1, #list do rows[i] = { x = 6, y = 22 + (i - 1) * SysUI.PKGAPP_ROW, w = w - 12, h = SysUI.PKGAPP_ROW - 1 } end
+  local by = h - 34
+  local btns = {
+    { x = 6, y = by, w = 62, h = 14, act = "install", label = "Install" },
+    { x = 72, y = by, w = 58, h = 14, act = "remove", label = "Remove" },
+    { x = 134, y = by, w = 58, h = 14, act = "update", label = "Update" },
+  }
+  return rows, btns
+end
+
+function SysUI.pkgAppRun(st, action)
+  local order = SH.repoOrder or {}
+  local name = order[st.sel]
+  if not name and action ~= "update" then return end
+  if action == "update" then
+    SH.pkgRun({ "update" }, "", { uid = FS.uid, cwd = "/", env = {} })
+    st.msg = "package lists updated"
+    st.msgBad = false
+    return
+  end
+  if FS.uid ~= 0 then
+    st.msg = "need root: run 'su root' in Terminal"
+    st.msgBad = true
+    return
+  end
+  if action == "install" then
+    if SH.installed[name] then
+      st.msg = name .. " is already installed"
+      st.msgBad = false
+      return
+    end
+    local out = SH.pkgRun({ "install", name }, "", { uid = FS.uid, cwd = "/", env = {} })
+    if SH.installed[name] then
+      st.msg = "installed " .. name .. " " .. (SH.ver[name] or "")
+      st.msgBad = false
+    else
+      st.msg = fitPlain(trim(splitLines(out)[1] or "install failed"), 42)
+      st.msgBad = true
+    end
+  elseif action == "remove" then
+    if not SH.installed[name] then
+      st.msg = name .. " is not installed"
+      st.msgBad = false
+      return
+    end
+    local out = SH.pkgRun({ "remove", name }, "", { uid = FS.uid, cwd = "/", env = {} })
+    if SH.installed[name] then
+      st.msg = fitPlain(trim(splitLines(out)[1] or "remove failed"), 42)
+      st.msgBad = true
+    else
+      st.msg = "removed " .. name
+      st.msgBad = false
+    end
+  end
+end
+
+defApp({
+  id = "packages", name = "Packages", w = 252, h = 176, minW = 210, minH = 160,
+  new = function() return SysUI.pkgAppState() end,
+  key = function(st, ev, a)
+    local n = #(SH.repoOrder or {})
+    if ev == "arrow" then
+      if a == "up" then st.sel = st.sel - 1 elseif a == "down" then st.sel = st.sel + 1 end
+      if st.sel < 1 then st.sel = n end
+      if st.sel > n then st.sel = 1 end
+      st.msg = ""
+      st.msgBad = false
+    elseif ev == "enter" or (ev == "char" and (a == "i" or a == "I")) then
+      SysUI.pkgAppRun(st, "install")
+    elseif ev == "char" and (a == "r" or a == "R") then
+      SysUI.pkgAppRun(st, "remove")
+    elseif ev == "char" and (a == "u" or a == "U") then
+      SysUI.pkgAppRun(st, "update")
+    elseif ev == "esc" then
+      return "close"
+    end
+  end,
+  mouse = function(st, ev, cx, cy, x, y, w, h)
+    if ev ~= "down" then return end
+    local rows, btns = SysUI.pkgAppRects(w, h)
+    for i = 1, #rows do
+      local r = rows[i]
+      if cx >= r.x and cx <= r.x + r.w and cy >= r.y and cy <= r.y + r.h then
+        st.sel = i
+        st.msg = ""
+        st.msgBad = false
+        return
+      end
+    end
+    for i = 1, #btns do
+      local b = btns[i]
+      if cx >= b.x and cx <= b.x + b.w and cy >= b.y and cy <= b.y + b.h then
+        SysUI.pkgAppRun(st, b.act)
+        return
+      end
+    end
+  end,
+  draw = function(gc, st, x, y, w, h)
+    fill(gc, C.panel, x, y, w, h)
+    text(gc, C.white, "Packages - pkg", x + 8, y + 4, "b", 10)
+    local npkg = 0
+    for _ in pairs(SH.installed or {}) do npkg = npkg + 1 end
+    textRight(gc, C.dim, npkg .. " installed", x + w - 8, y + 5, "r", 8)
+    local rows, btns = SysUI.pkgAppRects(w, h)
+    local list = SH.repoOrder or {}
+    for i = 1, #rows do
+      local r = rows[i]
+      local n = list[i]
+      local p = SH.repo[n]
+      local cur = (i == st.sel)
+      local inst = SH.installed[n]
+      if cur then fill(gc, C.sel, x + r.x, y + r.y, r.w, r.h) end
+      fill(gc, inst and C.ok or C.dim, x + r.x + 4, y + r.y + 4, 5, 5)
+      text(gc, cur and C.white or C.text, n, x + r.x + 13, y + r.y + 2, cur and "b" or "r", 8)
+      text(gc, inst and C.ok or C.dim, inst and ("v" .. (SH.ver[n] or p.ver) .. " installed") or ("v" .. p.ver), x + r.x + 62, y + r.y + 2, "r", 7)
+      textRight(gc, C.dim, p.section, x + r.x + r.w - 4, y + r.y + 2, "r", 7)
+    end
+    local n = list[st.sel]
+    local desc = n and SH.repo[n] and SH.repo[n].desc or ""
+    if st.msg ~= "" then
+      text(gc, st.msgBad and C.danger or C.ok, fitText(gc, st.msg, w - 12, "r", 8), x + 6, y + h - 14, "r", 8)
+    else
+      text(gc, C.dim, fitText(gc, desc, w - 12, "r", 8), x + 6, y + h - 14, "r", 8)
+    end
+    for i = 1, #btns do
+      local b = btns[i]
+      local okbtn = not ((b.act == "install" or b.act == "remove") and FS.uid ~= 0)
+      fill(gc, okbtn and C.panel2 or C.bg2, x + b.x, y + b.y, b.w, b.h)
+      frame(gc, okbtn and C.edge or C.bg1, x + b.x, y + b.y, b.w, b.h)
+      textCenter(gc, okbtn and C.text or C.dim, b.label, x + b.x + b.w / 2, y + b.y + 3, "b", 8)
+    end
+  end,
+})
+
 --//////// Desktop state and drawing ////////
 
 local G = {
-  mode = "boot", bootT = 0, sel = 1, menu = false, menuSel = 1, power = false,
+  mode = "post", bootT = 0, sel = 1, menu = false, menuSel = 1, power = false,
   windows = {}, focus = nil, drag = nil, capture = nil,
   mx = 0, my = 0, mouseSeen = false, shownSec = -1, pending = nil,
   login = { user = "", pass = "", field = "user", err = "" },
   lastIcon = { idx = 0, t = 0 }, lastTitle = { win = nil, t = 0 },
   drawErr = nil,
+  biosSel = 1, biosMsg = "", biosBtn = 0, bootSel = 1, bootInfo = "",
 }
 
 redraw = function()
@@ -4989,7 +5625,7 @@ local function drawWallpaper(gc)
       local ry = hz + 8 + i * 7
       fill(gc, {214, 120, 90}, sx0 - 18, ry, 36, 1)
     end
-    textRight(gc, {250, 226, 190}, "Lunix 2.0", W - 8, areaH - 14, "b", 8)
+    textRight(gc, {250, 226, 190}, "Lunix 3.0", W - 8, areaH - 14, "b", 8)
     return
   elseif wp == "grid" then
     local top, low = {10, 8, 26}, {34, 14, 48}
@@ -5028,7 +5664,7 @@ local function drawWallpaper(gc)
     for k = -10, 10 do
       line(gc, {140, 60, 150}, cx + k * 10, hz + 1, cx + k * 52, areaH)
     end
-    textRight(gc, {230, 180, 240}, "Lunix 2.0", W - 8, areaH - 14, "b", 8)
+    textRight(gc, {230, 180, 240}, "Lunix 3.0", W - 8, areaH - 14, "b", 8)
     return
   end
   -- default: aurora night sky with stars and a crescent moon
@@ -5046,7 +5682,7 @@ local function drawWallpaper(gc)
   local mx, my = W - 58, 30
   arcFill(gc, {200, 214, 226}, mx - 20, my - 20, 40, 40)
   arcFill(gc, mixCol(C.wall1, C.wall2, 30 / areaH), mx - 10, my - 24, 38, 38)
-  textRight(gc, mixCol(C.accent, C.white, 0.35), "Lunix 2.0", W - 8, areaH - 14, "b", 8)
+  textRight(gc, mixCol(C.accent, C.white, 0.35), "Lunix 3.0", W - 8, areaH - 14, "b", 8)
 end
 
 local function drawIcon(gc, id, x, y)
@@ -5119,6 +5755,13 @@ local function drawIcon(gc, id, x, y)
     fill(gc, {86, 156, 255}, x + 9, y + 6, 6, 8)
     fill(gc, {96, 214, 140}, x + 18, y + 14, 6, 8)
     fill(gc, {246, 184, 82}, x + 12, y + 22, 6, 8)
+  elseif id == "packages" then
+    fill(gc, {186, 132, 72}, x + 3, y + 9, 26, 20)
+    frame(gc, {110, 76, 40}, x + 3, y + 9, 26, 20)
+    fill(gc, {214, 168, 104}, x + 3, y + 9, 26, 5)
+    fill(gc, {246, 240, 220}, x + 8, y + 16, 16, 6)
+    fill(gc, {110, 76, 40}, x + 14, y + 18, 4, 2)
+    fill(gc, {96, 214, 140}, x + 19, y + 24, 6, 4)
   end
 end
 
@@ -5225,7 +5868,7 @@ local function drawMenu(gc)
   fill(gc, C.panel, mx, my, mw, mh)
   frame(gc, C.accent, mx, my, mw, mh)
   fill(gc, C.accent2, mx + 1, my + 1, mw - 2, 13)
-  text(gc, C.white, "Lunix 2.0", mx + 6, my + 3, "b", 8)
+  text(gc, C.white, "Lunix 3.0", mx + 6, my + 3, "b", 8)
   textRight(gc, C.white, K.session.user, mx + mw - 6, my + 3, "r", 8)
   local sel = 0
   for i = 1, #items do if not items[i].sep then sel = sel + 1; if sel == G.menuSel then items[i].sel = true end end end
@@ -5245,8 +5888,10 @@ local function drawMenu(gc)
 end
 
 local BOOT_LINES = {
-  "[    0.000000] Lunix version 2.0.0-lunix (builder@nspire) #1",
+  "[    0.000000] Lunix version 3.0.0-lunix (builder@nspire) #1",
   "[    0.000000] Command line: root=/dev/ram0 rw quiet",
+  "[    0.000000] BIOS-provided physical RAM map:",
+  "[    0.000000] BIOS-e820: 0000000000000000 - 0000000004000000 (usable)",
   "[    0.004000] TI-Nspire Lua virtual machine ready",
   "[    0.006000] RAM disk: 64 MB, 6000-byte save chunks",
   "[    0.010000] Host: nspire (TI-Nspire CX, ARM)",
@@ -5254,26 +5899,193 @@ local BOOT_LINES = {
   "[    0.021000] mounting proc on /proc",
   "[    0.023000] mounting tmpfs on /tmp",
   "[    0.030000] root filesystem mounted (ramfs, rw)",
+  "[    0.034000] disk image check: lnosc (saved chunks)",
   "[    0.041000] udevd[2]: started device manager",
   "[    0.052000] syslogd[3]: started system logger",
-  "[    0.060000] init[1]: starting local services ...",
+  "[    0.053000] klogd[4]: started kernel log daemon",
+  "[    0.060000] init[1]: reading /etc/inittab",
+  "[    0.062000] init[1]: sysinit: /bin/mount -a",
   "[    0.071000] init[1]: loading userland from /etc",
-  "[    0.080000] init: tty1::respawn:/bin/login",
+  "[    0.080000] init[1]: tty1::respawn:/bin/login",
   "",
-  "Lunix 2.0 (Real Boy)  nspire tty1",
+  "Lunix 3.0 (Big Tux)  nspire tty1",
 }
 
 local function drawBoot(gc)
   fill(gc, C.black, 0, 0, W, H)
-  local shown = 1 + floor(G.bootT * 1.6)
+  local shown = 1 + floor(G.bootT * 1.9)
   if shown > #BOOT_LINES then shown = #BOOT_LINES end
   for i = 1, shown do
     local l = BOOT_LINES[i]
     local col = C.accent
     if string.sub(l, 1, 1) ~= "[" then col = C.white end
-    if l ~= "" then text(gc, col, l, 5, 5 + (i - 1) * 12, "r", 8) end
+    if l ~= "" then text(gc, col, l, 5, 5 + (i - 1) * 10, "r", 7) end
   end
-  if G.bootT > 5 then textRight(gc, C.dim, "ENTER = skip", W - 6, H - 12, "r", 7) end
+  if G.bootT > 3 then textRight(gc, C.dim, "ENTER = skip", W - 6, H - 12, "r", 7) end
+end
+
+--//////// BIOS POST, BIOS setup and bootloader ////////
+
+function SysUI.postDur()
+  if BIOS.quick then return 8 end
+  return 22
+end
+
+function SysUI.drawPost(gc)
+  local bg, gray, white, accent = {8, 10, 14}, {150, 158, 170}, {236, 240, 246}, C.accent
+  fill(gc, bg, 0, 0, W, H)
+  local t = G.bootT
+  local dur = SysUI.postDur()
+  text(gc, white, "Lunix BIOS v3.0  (C) 2026 Lunix Project", 8, 12, "b", 9)
+  frame(gc, accent, W - 68, 8, 60, 20)
+  textCenter(gc, accent, "Lunix", W - 38, 13, "b", 9)
+  if t >= 1 then text(gc, gray, "CPU: TI-Nspire ARM (Lua VM) @ 100 MHz", 8, 34, "r", 8) end
+  if t >= 2 then
+    if BIOS.quick then
+      text(gc, gray, "Memory Test : Skipped (Quick Boot)", 8, 46, "r", 8)
+    elseif BIOS.memtest then
+      local prog = (t - 2) / (dur - 8)
+      if prog > 1 then prog = 1 end
+      if prog < 0 then prog = 0 end
+      local kb = floor(65536 * prog / 100) * 100
+      text(gc, gray, string.format("Memory Test : %5dK %s", kb, kb >= 65536 and "OK" or ""), 8, 46, "r", 8)
+    else
+      text(gc, gray, "Memory Test : Disabled", 8, 46, "r", 8)
+    end
+  end
+  if t >= dur - 7 then text(gc, gray, "Detecting drives: ram0 RAM disk ... OK", 8, 62, "r", 8) end
+  if t >= dur - 5 then
+    local kb = floor(FS.persisted / 1024 + 0.5)
+    local chunks = ceil(FS.persisted / DISK_CHUNK)
+    if chunks > MAX_CHUNKS then chunks = MAX_CHUNKS end
+    text(gc, gray, "Disk image lnosc: " .. kb .. " KB, " .. chunks .. " chunks", 8, 74, "r", 8)
+  end
+  if t >= dur - 3 then text(gc, gray, "Keyboard ... OK    Touchpad ... OK", 8, 86, "r", 8) end
+  if t >= dur - 1 then text(gc, white, "Booting from Hard Disk (ram0) ...", 8, 104, "r", 8) end
+  textCenter(gc, gray, "Press B or DEL to enter SETUP, ESC for boot menu", W / 2, H - 16, "r", 8)
+end
+
+SysUI.BIOS_ITEMS = {
+  { label = "Quick Boot", key = "quick" },
+  { label = "Memory Test", key = "memtest" },
+  { label = "Boot Menu", key = "bootmenu" },
+  { label = "Default Boot", key = "defboot" },
+}
+
+function SysUI.biosItemText(i)
+  local it = SysUI.BIOS_ITEMS[i]
+  if it.key == "defboot" then return BIOS.defboot == "recovery" and "Recovery" or "Normal" end
+  return BIOS[it.key] and "Enabled" or "Disabled"
+end
+
+function SysUI.biosToggle(i)
+  local k = SysUI.BIOS_ITEMS[i].key
+  if k == "defboot" then
+    BIOS.defboot = (BIOS.defboot == "normal") and "recovery" or "normal"
+  else
+    BIOS[k] = not BIOS[k]
+  end
+end
+
+function SysUI.biosDefaults()
+  BIOS.quick, BIOS.memtest, BIOS.bootmenu, BIOS.defboot = false, true, true, "normal"
+end
+
+function SysUI.biosRects()
+  local rows = {}
+  for i = 1, #SysUI.BIOS_ITEMS do rows[i] = { x = 14, y = 86 + (i - 1) * 15, w = W - 28, h = 14 } end
+  local by = H - 62
+  local btns = {
+    { x = 14, y = by, w = 96, h = 14 },
+    { x = 116, y = by, w = 54, h = 14 },
+    { x = 176, y = by, w = 62, h = 14 },
+  }
+  return rows, btns
+end
+
+function SysUI.drawBiosSetup(gc)
+  local blue, cyan, lgray, white, yellow = {0, 0, 168}, {0, 168, 168}, {170, 170, 170}, {240, 240, 240}, {255, 255, 0}
+  fill(gc, blue, 0, 0, W, H)
+  fill(gc, cyan, 0, 0, W, 17)
+  text(gc, {0, 0, 60}, "Lunix BIOS Setup Utility 3.0", 8, 4, "b", 10)
+  textRight(gc, {0, 0, 60}, K.hostname, W - 8, 5, "r", 8)
+  fill(gc, {0, 0, 120}, 8, 22, W - 16, 56)
+  frame(gc, lgray, 8, 22, W - 16, 56)
+  local kb = floor(FS.persisted / 1024 + 0.5)
+  local npkg = 0
+  for _ in pairs(SH.installed or {}) do npkg = npkg + 1 end
+  local info = {
+    "BIOS: Lunix BIOS 3.0 (Big Tux)  Kernel: " .. K.version,
+    "CPU: TI-Nspire ARM    Memory: 65536 KB",
+    "Disk image: " .. kb .. " KB (lnosc)   Packages: " .. npkg,
+  }
+  for i = 1, #info do text(gc, lgray, fitText(gc, info[i], W - 28, "r", 8), 14, 26 + (i - 1) * 13, "r", 8) end
+  local rows, btns = SysUI.biosRects()
+  for i = 1, #SysUI.BIOS_ITEMS do
+    local r = rows[i]
+    local sel = (i == G.biosSel)
+    if sel then fill(gc, {0, 128, 128}, r.x, r.y, r.w, r.h) end
+    text(gc, sel and white or lgray, (sel and "> " or "  ") .. SysUI.BIOS_ITEMS[i].label .. ":", r.x + 2, r.y + 2, sel and "b" or "r", 9)
+    text(gc, yellow, "[" .. SysUI.biosItemText(i) .. "]", r.x + floor(r.w / 2), r.y + 2, sel and "b" or "r", 9)
+  end
+  local labels = { "S Save & Restart", "ESC Exit", "D Defaults" }
+  for i = 1, 3 do
+    local b = btns[i]
+    fill(gc, G.biosBtn == i and cyan or {0, 0, 120}, b.x, b.y, b.w, b.h)
+    frame(gc, lgray, b.x, b.y, b.w, b.h)
+    textCenter(gc, white, labels[i], b.x + b.w / 2, b.y + 3, "r", 8)
+  end
+  textCenter(gc, lgray, "Arrows: move   ENTER/SPACE: toggle   Mouse: click", W / 2, H - 44, "r", 7)
+  local msg = G.biosMsg ~= "" and G.biosMsg or "Change settings with ENTER, then S to save and restart"
+  textCenter(gc, G.biosMsg ~= "" and yellow or lgray, fitText(gc, msg, W - 16, "r", 8), W / 2, H - 30, "r", 8)
+  textCenter(gc, {140, 140, 220}, "Lunix BIOS 3.0 (Big Tux)  -  settings saved in TI variable lnbios", W / 2, H - 15, "r", 7)
+end
+
+SysUI.BOOT_ITEMS = {
+  { label = "Lunix 3.0 (Big Tux)", sub = "normal boot" },
+  { label = "Lunix 3.0 recovery mode", sub = "root + terminal" },
+  { label = "BIOS Setup", sub = "firmware settings" },
+  { label = "Reload saved disk image", sub = "lnosc" },
+  { label = "Power off", sub = "halt" },
+}
+
+function SysUI.bootMenuGeom()
+  local x, w = floor(W / 2) - 124, 248
+  local rows = {}
+  local y = 78
+  for i = 1, #SysUI.BOOT_ITEMS do
+    rows[i] = { x = x, y = y, w = w, h = 16 }
+    y = y + 17
+  end
+  return rows
+end
+
+function SysUI.drawBootMenu(gc)
+  local bands = 10
+  for i = 0, bands - 1 do
+    local t = i / (bands - 1)
+    local col = { floor(8 + 14 * t), floor(14 + 26 * t), floor(26 + 34 * t) }
+    local y0 = floor(i * H / bands)
+    local y1 = floor((i + 1) * H / bands)
+    fill(gc, col, 0, y0, W, y1 - y0 + 1)
+  end
+  textCenter(gc, C.accent, "Lunix Bootloader 3.0", W / 2, 10, "b", 15)
+  textCenter(gc, C.white, "Lunix 3.0 (Big Tux) on TI-Nspire", W / 2, 32, "r", 9)
+  textCenter(gc, C.dim, "BIOS 3.0  -  Kernel " .. K.version, W / 2, 46, "r", 8)
+  local rows = SysUI.bootMenuGeom()
+  for i = 1, #SysUI.BOOT_ITEMS do
+    local r = rows[i]
+    local sel = (i == G.bootSel)
+    fill(gc, sel and C.sel or C.panel, r.x, r.y, r.w, r.h)
+    frame(gc, sel and C.accent or C.edge, r.x, r.y, r.w, r.h)
+    text(gc, sel and C.white or C.text, SysUI.BOOT_ITEMS[i].label, r.x + 10, r.y + 3, sel and "b" or "r", 9)
+    textRight(gc, C.dim, SysUI.BOOT_ITEMS[i].sub, r.x + r.w - 8, r.y + 4, "r", 7)
+  end
+  if G.bootInfo and G.bootInfo ~= "" then textCenter(gc, C.ok, fitText(gc, G.bootInfo, W - 16, "r", 8), W / 2, 168, "r", 8) end
+  local left = ceil((30 - G.bootT) / 10)
+  if left < 0 then left = 0 end
+  textCenter(gc, C.white, "Automatic boot in " .. left .. " s   -   ENTER = boot   ESC = BIOS", W / 2, H - 27, "r", 8)
+  textCenter(gc, C.dim, "arrows + ENTER, or click an item", W / 2, H - 14, "r", 7)
 end
 
 local function loginRect(who)
@@ -5299,7 +6111,7 @@ local function drawLogin(gc)
   fill(gc, C.panel, px, py, pw, ph)
   frame(gc, C.accent, px, py, pw, ph)
   fill(gc, C.accent2, px + 1, py + 1, pw - 2, 16)
-  text(gc, C.white, "Lunix 2.0 (Real Boy)", px + 8, py + 4, "b", 9)
+  text(gc, C.white, "Lunix 3.0 (Big Tux)", px + 8, py + 4, "b", 9)
   textRight(gc, C.white, "tty1", px + pw - 8, py + 5, "r", 8)
   local lg = G.login
   text(gc, C.text, "login:", px + 10, py + 38, "r", 9)
@@ -5354,7 +6166,7 @@ end
 
 local function drawShutdown(gc)
   fill(gc, C.black, 0, 0, W, H)
-  textCenter(gc, C.accent, "Lunix 2.0", W / 2, 62, "b", 16)
+  textCenter(gc, C.accent, "Lunix 3.0", W / 2, 62, "b", 16)
   textCenter(gc, C.white, "System halted.", W / 2, 92, "b", 11)
   textCenter(gc, C.dim, "It is now safe to turn off your calculator.", W / 2, 112, "r", 8)
   textCenter(gc, C.dim, "Press ENTER to start again.", W / 2, 130, "r", 8)
@@ -5362,13 +6174,15 @@ end
 
 --//////// Window manager ////////
 
-local BTN = 13
+local WM = {}
 
-local function winBtnRect(win, i)
-  return win.x + win.w - (4 - i) * 14, win.y + 1, BTN, BTN
+WM.BTN = 13
+
+function WM.winBtnRect(win, i)
+  return win.x + win.w - (4 - i) * 14, win.y + 1, WM.BTN, WM.BTN
 end
 
-local function wmFocus(win)
+function WM.wmFocus(win)
   if not win then G.focus = nil return end
   for i = 1, #G.windows do
     if G.windows[i] == win then
@@ -5380,14 +6194,14 @@ local function wmFocus(win)
   G.focus = win
 end
 
-local function wmTopNonMin()
+function WM.wmTopNonMin()
   for i = #G.windows, 1, -1 do
     if not G.windows[i].min then return G.windows[i] end
   end
   return nil
 end
 
-local function wmOpen(id, arg)
+function WM.wmOpen(id, arg)
   local def = appById[id]
   if not def then return nil end
   local ok, st = pcall(def.new, arg)
@@ -5416,19 +6230,19 @@ local function wmOpen(id, arg)
   return win
 end
 
-local function wmClose(win)
+function WM.wmClose(win)
   if not win then return end
   if win.def.leave then pcall(win.def.leave, win.st) end
   for i = 1, #G.windows do
     if G.windows[i] == win then table.remove(G.windows, i) break end
   end
-  if G.focus == win then G.focus = wmTopNonMin() end
+  if G.focus == win then G.focus = WM.wmTopNonMin() end
   if G.capture == win then G.capture = nil end
   if G.drag and G.drag.win == win then G.drag = nil end
   redraw()
 end
 
-local function winAt(x, y)
+function WM.winAt(x, y)
   for i = #G.windows, 1, -1 do
     local win = G.windows[i]
     if not win.min then
@@ -5441,7 +6255,7 @@ local function winAt(x, y)
 end
 
 -- Maximize fills the whole screen (fullscreen): the panel is hidden.
-local function wmToggleMax(win)
+function WM.wmToggleMax(win)
   if win.max then
     local r = win.restore or { x = 6, y = 4, w = 240, h = 150 }
     win.x, win.y, win.w, win.h = r.x, r.y, r.w, r.h
@@ -5456,30 +6270,30 @@ local function wmToggleMax(win)
   redraw()
 end
 
-local function wmAction(win, r)
+function WM.wmAction(win, r)
   if not r then return end
   if r == "close" then
-    wmClose(win)
+    WM.wmClose(win)
     return
   end
   if r == "capture" then return end
   if type(r) == "table" then
     local a = r.action
     if a == "launch" then
-      wmOpen(r.id, r.arg)
+      WM.wmOpen(r.id, r.arg)
     elseif a == "close" then
-      wmClose(win)
+      WM.wmClose(win)
     elseif a == "logout" then
       G.pending = "logout"
-    elseif a == "reboot" then
-      G.pending = "reboot"
+    elseif a == "reboot" or a == "reboot-bios" or a == "reboot-recovery" then
+      G.pending = a
     elseif a == "poweroff" then
       G.pending = "poweroff"
     end
   end
 end
 
-local function drawWindow(gc, win)
+function WM.drawWindow(gc, win)
   local x, y, w, h = win.x, win.y, win.w, win.h
   local active = (win == G.focus)
   fill(gc, {4, 6, 10}, x + 2, y + 2, w + 1, TH + h + 1)
@@ -5489,12 +6303,12 @@ local function drawWindow(gc, win)
   text(gc, active and C.white or C.dim, fitText(gc, winTitle(win), w - 48, "b", 8), x + 5, y + 4, "b", 8)
   if not win.min then
     local bc = active and C.white or C.dim
-    local bx, by, bw, bh = winBtnRect(win, 3)
+    local bx, by, bw, bh = WM.winBtnRect(win, 3)
     line(gc, bc, bx + 3, by + 3, bx + 9, by + 9)
     line(gc, bc, bx + 9, by + 3, bx + 3, by + 9)
-    bx, by = winBtnRect(win, 2)
+    bx, by = WM.winBtnRect(win, 2)
     frame(gc, bc, bx + 3, by + 3, 7, 7)
-    bx, by = winBtnRect(win, 1)
+    bx, by = WM.winBtnRect(win, 1)
     line(gc, bc, bx + 3, by + 9, bx + 9, by + 9)
   end
   local ok, err = pcall(win.def.draw, gc, win.st, x, y + TH, w, h)
@@ -5511,14 +6325,14 @@ local function drawWindow(gc, win)
   end
 end
 
-local function drawWindows(gc)
+function WM.drawWindows(gc)
   for i = 1, #G.windows do
     local win = G.windows[i]
-    if not win.min and not win.max then drawWindow(gc, win) end
+    if not win.min and not win.max then WM.drawWindow(gc, win) end
   end
 end
 
-local function hasFullscreen()
+function WM.hasFullscreen()
   for i = 1, #G.windows do
     local win = G.windows[i]
     if not win.min and win.max then return true end
@@ -5526,18 +6340,18 @@ local function hasFullscreen()
   return false
 end
 
-local function drawFullscreen(gc)
+function WM.drawFullscreen(gc)
   local top = nil
   for i = 1, #G.windows do
     local win = G.windows[i]
     if not win.min and win.max then
-      if win == G.focus then top = win else drawWindow(gc, win) end
+      if win == G.focus then top = win else WM.drawWindow(gc, win) end
     end
   end
-  if top then drawWindow(gc, top) end
+  if top then WM.drawWindow(gc, top) end
 end
 
-local function drawPointer(gc)
+function WM.drawPointer(gc)
   if not G.mouseSeen then return end
   local x, y = G.mx, G.my
   line(gc, C.black, x, y, x, y + 7)
@@ -5554,10 +6368,15 @@ local function bootSystem()
   K.nextPid = 1
   K.ttyN = 0
   K.logs = {}
-  for i = 1, 14 do K.logs[i] = BOOT_LINES[i] end
+  for i = 1, #BOOT_LINES do
+    if string.sub(BOOT_LINES[i], 1, 1) == "[" then K.logs[#K.logs + 1] = BOOT_LINES[i] end
+  end
   spawn("init", "/sbin/init", "root", 0)
-  spawn("udevd", "/sbin/udevd", "root", 0)
-  spawn("syslogd", "/sbin/syslogd", "root", 0)
+  if SH.svcStart then
+    SH.svcStart("udevd")
+    SH.svcStart("syslogd")
+    SH.svcStart("klogd")
+  end
   K.loginPid = spawn("login", "/bin/login", "root", 0)
   K.session = { user = "root", uid = 0, home = "/root" }
   FS.uid = 0
@@ -5570,15 +6389,48 @@ local function bootSystem()
   G.menuSel = 1
   G.pending = nil
   G.power = false
+  G.biosMsg = ""
+  G.biosBtn = 0
+  G.bootInfo = ""
   if SH.loadPkgs then SH.loadPkgs() end
 end
 
-local function beginBoot()
-  bootSystem()
+function SysUI.startPost()
+  G.mode = "post"
+  G.bootT = 0
+  G.biosMsg = ""
+  redraw()
+end
+
+function SysUI.openSetup()
+  G.mode = "bios"
+  G.biosSel = 1
+  G.biosMsg = ""
+  G.biosBtn = 0
+  G.bootT = 0
+  redraw()
+end
+
+function SysUI.gotoBootMenu()
+  G.mode = "bootmenu"
+  G.bootT = 0
+  G.bootSel = (BIOS.defboot == "recovery") and 2 or 1
+  G.bootInfo = ""
+  redraw()
+end
+
+function SysUI.startKernelBoot(target)
+  K.bootTarget = target or "normal"
   G.mode = "boot"
   G.bootT = 0
   G.shownSec = -1
   redraw()
+end
+
+function SysUI.postDone()
+  if K.bootTarget == "recovery" then SysUI.startKernelBoot("recovery")
+  elseif BIOS.bootmenu then SysUI.gotoBootMenu()
+  else SysUI.startKernelBoot(BIOS.defboot) end
 end
 
 local function gotoLogin()
@@ -5591,7 +6443,7 @@ end
 
 local function closeAllWindows()
   while #G.windows > 0 do
-    wmClose(G.windows[#G.windows])
+    WM.wmClose(G.windows[#G.windows])
   end
 end
 
@@ -5646,13 +6498,54 @@ local function doPoweroff()
   redraw()
 end
 
+function SysUI.finishBoot()
+  if K.bootTarget == "recovery" then
+    klog("init: entering recovery mode (single user)")
+    startSession({ name = "root", uid = 0, home = "/root" })
+    WM.wmOpen("terminal")
+    return
+  end
+  gotoLogin()
+end
+
+function SysUI.bootMenuRun(i)
+  if i == 1 then SysUI.startKernelBoot("normal")
+  elseif i == 2 then SysUI.startKernelBoot("recovery")
+  elseif i == 3 then SysUI.openSetup()
+  elseif i == 4 then
+    if fsLoad() then
+      SH.loadPkgs()
+      loadResolutionCfg()
+      G.bootInfo = "Disk image reloaded from lnosc"
+    else
+      G.bootInfo = "No saved disk image found (RAM disk kept)"
+    end
+    G.bootT = 0
+    redraw()
+  elseif i == 5 then doPoweroff() end
+end
+
+function SysUI.doReboot(where, target)
+  closeAllWindows()
+  if K.session and K.session.pid then reap(K.session.pid) end
+  if FS.dirty then fsSave() end
+  FS.uid = 0
+  bootSystem()
+  K.session = { user = "root", uid = 0, home = "/root" }
+  K.bootTarget = target or "normal"
+  G.menu = false
+  G.power = false
+  G.pending = nil
+  if where == "bios" then SysUI.openSetup() else SysUI.startPost() end
+end
+
 --//////// Input handling ////////
 
 K.onKill = function(proc)
   for i = 1, #G.windows do
     local win = G.windows[i]
     if win.st and win.st.pid == proc.pid then
-      wmClose(win)
+      WM.wmClose(win)
       return
     end
   end
@@ -5663,7 +6556,9 @@ local function processPending()
   if not p then return end
   G.pending = nil
   if p == "logout" then doLogout()
-  elseif p == "reboot" then beginBoot()
+  elseif p == "reboot" then SysUI.doReboot("post")
+  elseif p == "reboot-bios" then SysUI.doReboot("bios")
+  elseif p == "reboot-recovery" then SysUI.doReboot("post", "recovery")
   elseif p == "poweroff" then doPoweroff() end
 end
 
@@ -5691,7 +6586,7 @@ end
 local function menuRunSel()
   local it = menuSelItem()
   G.menu = false
-  if it and it.action then wmAction(G.focus, it.action) end
+  if it and it.action then WM.wmAction(G.focus, it.action) end
 end
 
 local function desktopKey(ev, a)
@@ -5713,7 +6608,7 @@ local function desktopKey(ev, a)
     if ni < 1 then ni = 1 end
     G.sel = ni
   elseif ev == "enter" then
-    if appList[G.sel] then wmOpen(appList[G.sel].id) end
+    if appList[G.sel] then WM.wmOpen(appList[G.sel].id) end
   elseif ev == "esc" then
     G.menu = true
     G.menuSel = 1
@@ -5746,16 +6641,73 @@ local function sendKey(win, ev, a)
     G.drawErr = tostring(r)
     return
   end
-  if r and r ~= "capture" then wmAction(win, r) end
+  if r and r ~= "capture" then WM.wmAction(win, r) end
+end
+
+function SysUI.biosKey(ev, a)
+  local n = #SysUI.BIOS_ITEMS
+  if ev == "arrow" then
+    if a == "up" then G.biosSel = G.biosSel - 1
+    elseif a == "down" then G.biosSel = G.biosSel + 1 end
+    if G.biosSel < 1 then G.biosSel = n end
+    if G.biosSel > n then G.biosSel = 1 end
+    G.biosMsg = ""
+  elseif ev == "enter" or ev == "tab" or (ev == "char" and a == " ") then
+    SysUI.biosToggle(G.biosSel)
+    G.biosMsg = SysUI.BIOS_ITEMS[G.biosSel].label .. " = " .. SysUI.biosItemText(G.biosSel)
+  elseif ev == "char" and (a == "s" or a == "S") then
+    biosSave()
+    G.biosMsg = "Settings saved. Restarting..."
+    redraw()
+    SysUI.doReboot("post")
+    return
+  elseif ev == "char" and (a == "d" or a == "D") then
+    SysUI.biosDefaults()
+    G.biosMsg = "Defaults loaded (not saved yet)"
+  elseif ev == "esc" then
+    G.biosMsg = ""
+    if BIOS.bootmenu then SysUI.gotoBootMenu() else SysUI.startKernelBoot("normal") end
+    return
+  end
+  redraw()
+end
+
+function SysUI.bootMenuKey(ev, a)
+  local n = #SysUI.BOOT_ITEMS
+  if ev == "arrow" then
+    if a == "up" then G.bootSel = G.bootSel - 1
+    elseif a == "down" then G.bootSel = G.bootSel + 1 end
+    if G.bootSel < 1 then G.bootSel = n end
+    if G.bootSel > n then G.bootSel = 1 end
+  elseif ev == "enter" or (ev == "char" and a == " ") then
+    SysUI.bootMenuRun(G.bootSel)
+    return
+  elseif ev == "esc" or (ev == "char" and (a == "b" or a == "B")) then
+    SysUI.openSetup()
+    return
+  end
+  redraw()
 end
 
 local function handleKey(ev, a)
+  if G.mode == "post" then
+    if ev == "back" or (ev == "char" and (a == "b" or a == "B")) then
+      SysUI.openSetup()
+    elseif ev == "esc" then
+      SysUI.gotoBootMenu()
+    elseif ev ~= "arrow" and G.bootT >= 3 then
+      SysUI.startKernelBoot(BIOS.defboot)
+    end
+    return
+  end
+  if G.mode == "bios" then SysUI.biosKey(ev, a) return end
+  if G.mode == "bootmenu" then SysUI.bootMenuKey(ev, a) return end
   if G.mode == "boot" then
-    if (ev == "enter" or ev == "char") and G.bootT > 3 then gotoLogin() end
+    if (ev == "enter" or ev == "char" or ev == "esc") and G.bootT > 3 then SysUI.finishBoot() end
     return
   end
   if G.mode == "shutdown" then
-    if ev == "enter" then beginBoot() end
+    if ev == "enter" or (ev == "char" and a == " ") then SysUI.doReboot("post") end
     return
   end
   if G.mode == "login" then
@@ -5799,11 +6751,62 @@ end
 
 local function mouseDown(x, y)
   G.mx, G.my, G.mouseSeen = x, y, true
-  if G.mode == "boot" then
-    if G.bootT > 3 then gotoLogin() end
+  if G.mode == "post" then
+    if G.bootT >= 2 then SysUI.startKernelBoot(BIOS.defboot) end
     return
   end
   if G.mode == "shutdown" then return end
+  if G.mode == "bios" then
+    local rows, btns = SysUI.biosRects()
+    for i = 1, #rows do
+      local r = rows[i]
+      if x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then
+        G.biosSel = i
+        SysUI.biosToggle(i)
+        G.biosMsg = SysUI.BIOS_ITEMS[i].label .. " = " .. SysUI.biosItemText(i)
+        redraw()
+        return
+      end
+    end
+    for i = 1, #btns do
+      local b = btns[i]
+      if x >= b.x and x <= b.x + b.w and y >= b.y and y <= b.y + b.h then
+        G.biosBtn = 0
+        if i == 1 then
+          biosSave()
+          G.biosMsg = "Settings saved. Restarting..."
+          redraw()
+          SysUI.doReboot("post")
+        elseif i == 2 then
+          G.biosMsg = ""
+          if BIOS.bootmenu then SysUI.gotoBootMenu() else SysUI.startKernelBoot("normal") end
+        else
+          SysUI.biosDefaults()
+          G.biosMsg = "Defaults loaded (not saved yet)"
+          redraw()
+        end
+        return
+      end
+    end
+    redraw()
+    return
+  end
+  if G.mode == "bootmenu" then
+    local rows = SysUI.bootMenuGeom()
+    for i = 1, #rows do
+      local r = rows[i]
+      if x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then
+        G.bootSel = i
+        SysUI.bootMenuRun(i)
+        return
+      end
+    end
+    return
+  end
+  if G.mode == "boot" then
+    if G.bootT > 3 then SysUI.finishBoot() end
+    return
+  end
   if G.mode == "login" then
     local ux, uy, uw, uh = loginRect("user")
     if x >= ux and x <= ux + uw and y >= uy and y <= uy + uh then G.login.field = "user" end
@@ -5834,7 +6837,7 @@ local function mouseDown(x, y)
       local idx = floor((y - (my + 15)) / rowh) + 1
       if items[idx] and not items[idx].sep then
         G.menu = false
-        wmAction(G.focus, items[idx].action)
+        WM.wmAction(G.focus, items[idx].action)
         processPending()
         redraw()
         return
@@ -5863,12 +6866,12 @@ local function mouseDown(x, y)
         local win = s.win
         if win.min then
           win.min = false
-          wmFocus(win)
+          WM.wmFocus(win)
         elseif G.focus == win then
           win.min = true
-          G.focus = wmTopNonMin()
+          G.focus = WM.wmTopNonMin()
         else
-          wmFocus(win)
+          WM.wmFocus(win)
         end
         redraw()
         return
@@ -5876,20 +6879,20 @@ local function mouseDown(x, y)
     end
     return
   end
-  local win = winAt(x, y)
+  local win = WM.winAt(x, y)
   if win then
-    wmFocus(win)
+    WM.wmFocus(win)
     if y <= win.y + TH - 1 then
       for i = 1, 3 do
-        local bx, by, bw, bh = winBtnRect(win, i)
+        local bx, by, bw, bh = WM.winBtnRect(win, i)
         if x >= bx and x <= bx + bw and y >= by and y <= by + bh then
           if i == 1 then
             win.min = true
-            G.focus = wmTopNonMin()
+            G.focus = WM.wmTopNonMin()
           elseif i == 2 then
-            wmToggleMax(win)
+            WM.wmToggleMax(win)
           elseif i == 3 then
-            wmClose(win)
+            WM.wmClose(win)
           end
           redraw()
           return
@@ -5900,7 +6903,7 @@ local function mouseDown(x, y)
       G.lastTitle.win = win
       G.lastTitle.t = now
       if dbl then
-        wmToggleMax(win)
+        WM.wmToggleMax(win)
         G.lastTitle.win = nil
       elseif not win.max then
         G.drag = { win = win, mode = "move", dx = x - win.x, dy = y - win.y }
@@ -5917,7 +6920,7 @@ local function mouseDown(x, y)
     if win.def.mouse then
       local ok, r = pcall(win.def.mouse, win.st, "down", x - win.x, y - win.y - TH, win.x, win.y + TH, win.w, win.h)
       if not ok then G.drawErr = tostring(r) end
-      if r and r ~= "capture" then wmAction(win, r) end
+      if r and r ~= "capture" then WM.wmAction(win, r) end
     end
     G.capture = win
     processPending()
@@ -5935,7 +6938,7 @@ local function mouseDown(x, y)
       G.focus = nil
       if dbl then
         G.lastIcon.idx = 0
-        wmOpen(appList[i].id)
+        WM.wmOpen(appList[i].id)
       end
       redraw()
       return
@@ -5947,6 +6950,19 @@ end
 
 local function mouseMove(x, y)
   G.mx, G.my, G.mouseSeen = x, y, true
+  if G.mode == "bios" then
+    local _, btns = SysUI.biosRects()
+    local hov = 0
+    for i = 1, #btns do
+      local b = btns[i]
+      if x >= b.x and x <= b.x + b.w and y >= b.y and y <= b.y + b.h then hov = i end
+    end
+    if hov ~= G.biosBtn then
+      G.biosBtn = hov
+      redraw()
+    end
+    return
+  end
   if G.drag then
     local d = G.drag
     local win = d.win
@@ -5990,7 +7006,7 @@ local function mouseUp(x, y)
     if d.mode == "move" and d.moved then
       -- Aero style snap (Windows): top edge = fullscreen, left/right = half tile
       if y <= 1 then
-        if not win.max then wmToggleMax(win) end
+        if not win.max then WM.wmToggleMax(win) end
       elseif x <= 1 then
         win.max = false
         win.x, win.y, win.w, win.h = 0, 0, floor(W / 2), H - PB - TH
@@ -6021,6 +7037,7 @@ local function initOS()
   if inited then return end
   inited = true
   FS.uid = 0
+  biosLoad()
   if not fsLoad() then
     fsFormat()
     fsSave()
@@ -6028,8 +7045,8 @@ local function initOS()
   SH.loadPkgs()
   loadResolutionCfg()
   bootSystem()
-  G.mode = "boot"
-  G.bootT = 0
+  K.bootTarget = "normal"
+  SysUI.startPost()
 end
 
 function on.construction()
@@ -6067,10 +7084,21 @@ end
 
 function on.timer()
   if G.pending then processPending() return end
+  if G.mode == "post" then
+    G.bootT = G.bootT + 1
+    if G.bootT >= SysUI.postDur() then SysUI.postDone() else redraw() end
+    return
+  end
+  if G.mode == "bootmenu" then
+    G.bootT = G.bootT + 1
+    if G.bootT >= 30 then SysUI.startKernelBoot(BIOS.defboot) else redraw() end
+    return
+  end
+  if G.mode == "bios" then return end
   if G.mode == "boot" then
     G.bootT = G.bootT + 1
     if G.bootT >= #BOOT_LINES + 3 then
-      gotoLogin()
+      SysUI.finishBoot()
     else
       redraw()
     end
@@ -6105,20 +7133,23 @@ function on.paint(gc)
   end
   rgb(gc, C.black)
   gc:fillRect(0, 0, floor(PW), floor(PH))
+  if G.mode == "post" then SysUI.drawPost(gc) return end
+  if G.mode == "bios" then SysUI.drawBiosSetup(gc) return end
+  if G.mode == "bootmenu" then SysUI.drawBootMenu(gc) return end
   if G.mode == "boot" then drawBoot(gc) return end
   if G.mode == "login" then drawLogin(gc) return end
   if G.mode == "shutdown" then drawShutdown(gc) return end
   drawWallpaper(gc)
   drawDesktopIcons(gc)
-  drawWindows(gc)
-  local full = hasFullscreen()
+  WM.drawWindows(gc)
+  local full = WM.hasFullscreen()
   if not full then
     drawPanel(gc)
     if G.menu then drawMenu(gc) end
     if G.power then drawPowerDialog(gc) end
   end
-  drawFullscreen(gc)
-  drawPointer(gc)
+  WM.drawFullscreen(gc)
+  WM.drawPointer(gc)
 end
 
 function on.charIn(ch) handleKey("char", ch) end
